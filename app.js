@@ -66,13 +66,29 @@ const toEx=d=>{const x=d.data();if(!x.book||x.amount==null||!x.categoryId||x.epo
   return {id:d.id,book:x.book,amount:x.amount,cat:x.categoryId,date:fromEpoch(x.epochDay),memo:x.memo||'',by:x.createdByName||'',byUid:x.createdBy||'',createdAt:x.createdAt||0}};
 const toDoc=e=>({book:e.book,amount:e.amount,categoryId:e.cat,epochDay:toEpoch(e.date),memo:e.memo,createdBy:e.byUid,createdByName:e.by,createdAt:e.createdAt});
 
+// 기존 가계부에 새 기본 카테고리를 한 번만 넣는다 (v2: 용돈을 경조사와 기타 사이에)
+async function upgradeCategories(hid){
+  const h=await getDoc(H(hid));
+  if((h.data()?.catsVersion||1)>=2)return;
+  const cats=(await getDocs(collection(fs,'households',hid,'categories'))).docs;
+  const b=writeBatch(fs);
+  if(!cats.some(d=>d.data().name==='용돈')){
+    const etc=cats.find(d=>d.data().name==='기타');
+    const pos=etc?(etc.data().sortOrder||0):Math.max(0,...cats.map(d=>d.data().sortOrder||0))+1;
+    cats.filter(d=>(d.data().sortOrder||0)>=pos).forEach(d=>b.update(d.ref,{sortOrder:(d.data().sortOrder||0)+1}));
+    b.set(doc(collection(fs,'households',hid,'categories')),{name:'용돈',sortOrder:pos});
+  }
+  b.update(H(hid),{catsVersion:2});
+  await b.commit();
+}
+
 async function ensureHousehold(user,name){
   const u=await getDoc(U(user.uid));
   const hid=u.exists()?u.data().householdId:null;
   if(hid){const m=await getDoc(doc(fs,'households',hid,'members',user.uid));if(m.exists())return hid}
   const ref=doc(collection(fs,'households'));
   const code=mkCode();
-  await setDoc(ref,{owner:user.uid,inviteCode:code,createdAt:serverTimestamp()});
+  await setDoc(ref,{owner:user.uid,inviteCode:code,createdAt:serverTimestamp(),catsVersion:2});
   await setDoc(doc(ref,'members',user.uid),{name,code});
   await setDoc(doc(fs,'invites',code),{householdId:ref.id});
   const b=writeBatch(fs);
@@ -110,6 +126,7 @@ async function joinHousehold(code){
   await b.commit();
   try{await deleteDoc(doc(fs,'households',oldHid,'members',ME.uid))}catch(e){}
   await setDoc(U(ME.uid),{householdId:newHid,name:ME.name},{merge:true});
+  try{await upgradeCategories(newHid)}catch(e){}
   ME.hid=newHid;listen();
 }
 
@@ -344,6 +361,7 @@ onAuthStateChanged(auth,async user=>{
   const name=user.displayName||(user.email||'나').split('@')[0];
   try{
     const hid=await ensureHousehold(user,name);
+    try{await upgradeCategories(hid)}catch(e){}
     ME={uid:user.uid,name,hid};
     $('start').hidden=true;startMsg('');
     listen();render();
