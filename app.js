@@ -14,19 +14,30 @@ const fs = initializeFirestore(app, { localCache: persistentLocalCache({ tabMana
 
 const BOOKS=[['LIVING','생활비'],['ALLOWANCE','용돈']];
 const BL=Object.fromEntries(BOOKS);
-const DEFAULT=["식비","카페/간식","교통","쇼핑","생활용품","의료","문화/여가","경조사","용돈","기타"];
+const DEFAULT=["식비","외식/배달","카페/간식","주거/관리비","공과금","통신비","교통","생활용품","쇼핑","의료","보험","경조사","문화/여가","여행","구독","양가","용돈","기타"];
+const CATS_VERSION=3;
 const CI={
  '식비':['#3182f6','rice_bowl'],
+ '외식/배달':['#ff7a59','restaurant'],
  '카페/간식':['#b5835a','local_cafe'],
+ '주거/관리비':['#5b6cf0','apartment'],
+ '공과금':['#0ea5e9','bolt'],
+ '통신비':['#475569','smartphone'],
  '교통':['#3fc1b0','directions_car'],
- '쇼핑':['#f04452','shopping_bag'],
  '생활용품':['#ffb331','home'],
+ '쇼핑':['#f04452','shopping_bag'],
  '의료':['#22b573','medical_services'],
- '문화/여가':['#8b5cf6','movie'],
+ '보험':['#0f766e','verified_user'],
  '경조사':['#e36ba3','redeem'],
+ '문화/여가':['#8b5cf6','movie'],
+ '여행':['#06b6d4','flight'],
+ '구독':['#d946ef','subscriptions'],
+ '양가':['#a16207','family_restroom'],
  '용돈':['#ff8a3d','savings'],
  '기타':['#8b95a1','more_horiz'],
 };
+// 용돈 장부 기록(카테고리 없음)과 통계의 "내 용돈" 줄
+const ALLOW='__allowance',ALLOW_LABEL='내 용돈';
 const COLORS=['#23409a','#e2553f','#2f8f83','#c48a12','#7b4fb8','#3a7bd5','#c2477a','#6a7a2c','#8a8f9c','#1f6f9e','#b0613a','#5b5fc7'];
 const AV=['#3182f6','#f04452','#22b573','#8b5cf6','#ffb331'];
 const pad=n=>String(n).padStart(2,'0');
@@ -53,32 +64,32 @@ let VIEW=SET.view,PREV='list';
 const st={sel:iso(now),tab:'list',y:now.getFullYear(),m:now.getMonth()+1,book:SET.book||null};
 const $=id=>document.getElementById(id);
 const sortedCats=()=>db.cats.slice().sort((a,b)=>a.sort-b.sort||a.name.localeCompare(b.name));
-const catName=id=>(db.cats.find(c=>c.id===id)||{name:'삭제된 카테고리'}).name;
-const catColor=id=>{const c=db.cats.find(x=>x.id===id);if(c&&CI[c.name])return CI[c.name][0];const i=sortedCats().findIndex(c=>c.id===id);return COLORS[(i<0?0:i)%COLORS.length]};
-const ci=(id,cls='')=>{const c=db.cats.find(x=>x.id===id),m=c&&CI[c.name];return `<i class="ci ${cls}" aria-hidden="true" style="background:${catColor(id)}">${m?`<span class="ms">${m[1]}</span>`:esc((c?c.name:'?').slice(0,1))}</i>`};
+const catName=id=>id===ALLOW?ALLOW_LABEL:(db.cats.find(c=>c.id===id)||{name:'삭제된 카테고리'}).name;
+const catColor=id=>{if(id===ALLOW)return CI['용돈'][0];const c=db.cats.find(x=>x.id===id);if(c&&CI[c.name])return CI[c.name][0];const i=sortedCats().findIndex(c=>c.id===id);return COLORS[(i<0?0:i)%COLORS.length]};
+const ci=(id,cls='')=>{const c=db.cats.find(x=>x.id===id),m=id===ALLOW?CI['용돈']:c&&CI[c.name];return `<i class="ci ${cls}" aria-hidden="true" style="background:${catColor(id)}">${m?`<span class="ms">${m[1]}</span>`:esc((c?c.name:'?').slice(0,1))}</i>`};
 const monthEx=()=>{const p=st.y+'-'+pad(st.m)+'-';return db.ex.filter(e=>e.date.startsWith(p)&&(!st.book||e.book===st.book)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt)};
 
 // ---------- Firestore (안드로이드 앱과 같은 구조) ----------
 const H=hid=>doc(fs,'households',hid);
 const U=uid=>doc(fs,'users',uid);
 const expCol=(book)=>book==='LIVING'?collection(fs,'households',ME.hid,'expenses'):collection(fs,'users',ME.uid,'expenses');
-const toEx=d=>{const x=d.data();if(!x.book||x.amount==null||!x.categoryId||x.epochDay==null)return null;
-  return {id:d.id,book:x.book,amount:x.amount,cat:x.categoryId,date:fromEpoch(x.epochDay),memo:x.memo||'',by:x.createdByName||'',byUid:x.createdBy||'',createdAt:x.createdAt||0}};
+const toEx=d=>{const x=d.data();if(!x.book||x.amount==null||x.epochDay==null)return null;
+  return {id:d.id,book:x.book,amount:x.amount,cat:x.book==='ALLOWANCE'?'':(x.categoryId||''),date:fromEpoch(x.epochDay),memo:x.memo||'',by:x.createdByName||'',byUid:x.createdBy||'',createdAt:x.createdAt||0}};
 const toDoc=e=>({book:e.book,amount:e.amount,categoryId:e.cat,epochDay:toEpoch(e.date),memo:e.memo,createdBy:e.byUid,createdByName:e.by,createdAt:e.createdAt});
 
-// 기존 가계부에 새 기본 카테고리를 한 번만 넣는다 (v2: 용돈을 경조사와 기타 사이에)
+// 기존 가계부 카테고리를 새 기본 목록에 맞춘다 (한 번만). 없는 기본 카테고리를 넣고 순서를 기본 → 직접 만든 것 → 기타 로
 async function upgradeCategories(hid){
   const h=await getDoc(H(hid));
-  if((h.data()?.catsVersion||1)>=2)return;
+  if((h.data()?.catsVersion||1)>=CATS_VERSION)return;
   const cats=(await getDocs(collection(fs,'households',hid,'categories'))).docs;
-  const b=writeBatch(fs);
-  if(!cats.some(d=>d.data().name==='용돈')){
-    const etc=cats.find(d=>d.data().name==='기타');
-    const pos=etc?(etc.data().sortOrder||0):Math.max(0,...cats.map(d=>d.data().sortOrder||0))+1;
-    cats.filter(d=>(d.data().sortOrder||0)>=pos).forEach(d=>b.update(d.ref,{sortOrder:(d.data().sortOrder||0)+1}));
-    b.set(doc(collection(fs,'households',hid,'categories')),{name:'용돈',sortOrder:pos});
-  }
-  b.update(H(hid),{catsVersion:2});
+  const byName=new Map(cats.map(d=>[d.data().name||'',d]));
+  const b=writeBatch(fs),order=[];
+  const ensure=n=>{const d=byName.get(n);if(d)return d.ref;const r=doc(collection(fs,'households',hid,'categories'));b.set(r,{name:n,sortOrder:0});return r};
+  DEFAULT.filter(n=>n!=='기타').forEach(n=>order.push(ensure(n)));
+  cats.filter(d=>!DEFAULT.includes(d.data().name||'')).sort((x,y)=>(x.data().sortOrder||0)-(y.data().sortOrder||0)).forEach(d=>order.push(d.ref));
+  order.push(ensure('기타'));
+  order.forEach((r,i)=>b.set(r,{sortOrder:i},{merge:true}));
+  b.update(H(hid),{catsVersion:CATS_VERSION});
   await b.commit();
 }
 
@@ -88,7 +99,7 @@ async function ensureHousehold(user,name){
   if(hid){const m=await getDoc(doc(fs,'households',hid,'members',user.uid));if(m.exists())return hid}
   const ref=doc(collection(fs,'households'));
   const code=mkCode();
-  await setDoc(ref,{owner:user.uid,inviteCode:code,createdAt:serverTimestamp(),catsVersion:2});
+  await setDoc(ref,{owner:user.uid,inviteCode:code,createdAt:serverTimestamp(),catsVersion:1});
   await setDoc(doc(ref,'members',user.uid),{name,code});
   await setDoc(doc(fs,'invites',code),{householdId:ref.id});
   const b=writeBatch(fs);
@@ -122,7 +133,7 @@ async function joinHousehold(code){
   const mapCat=oid=>{const n=oldCats[oid]||'기타';if(!byName.has(n)){const r=doc(collection(fs,'households',newHid,'categories'));b.set(r,{name:n,sortOrder:next++});byName.set(n,r.id)}return byName.get(n)};
   const mine=(await getDocs(query(collection(fs,'households',oldHid,'expenses'),where('createdBy','==',ME.uid)))).docs;
   mine.forEach(d=>{const e=toEx(d);if(!e)return;b.set(doc(fs,'households',newHid,'expenses',d.id),toDoc({...e,cat:mapCat(e.cat)}));b.delete(d.ref)});
-  (await getDocs(collection(fs,'users',ME.uid,'expenses'))).docs.forEach(d=>{const e=toEx(d);if(e)b.update(d.ref,{categoryId:mapCat(e.cat)})});
+  // 용돈은 카테고리가 없어서 옮길 것 없음
   await b.commit();
   try{await deleteDoc(doc(fs,'households',oldHid,'members',ME.uid))}catch(e){}
   await setDoc(U(ME.uid),{householdId:newHid,name:ME.name},{merge:true});
@@ -203,14 +214,16 @@ function dayRows(list){
   for(const d of days){
     const it=list.filter(e=>e.date===d);
     h+=`<div class="card"><div class="day"><span>${dayLabel(d)}</span><span>${won(it.reduce((a,e)=>a+e.amount,0))}</span></div>`;
-    h+=it.map(e=>{const sub=[st.book?null:BL[e.book],e.book==='LIVING'&&db.share.members.length>1?e.by:null,e.memo||null].filter(Boolean).join(' · ');
-      return `<button class="row" data-edit="${e.id}">${ci(e.cat)}<span class="t"><div>${esc(catName(e.cat))}</div>${sub?`<small>${esc(sub)}</small>`:''}</span><span class="a">${won(e.amount)}</span></button>`}).join('')+'</div>';
+    h+=it.map(e=>{const al=e.book==='ALLOWANCE';
+      // 용돈은 카테고리 없이 메모가 제목
+      const sub=[st.book?null:BL[e.book],!al&&db.share.members.length>1?e.by:null,!al&&e.memo||null].filter(Boolean).join(' · ');
+      return `<button class="row" data-edit="${e.id}">${ci(al?ALLOW:e.cat)}<span class="t"><div>${esc(al?(e.memo||'용돈'):catName(e.cat))}</div>${sub?`<small>${esc(sub)}</small>`:''}</span><span class="a">${won(e.amount)}</span></button>`}).join('')+'</div>';
   }
   return h;
 }
 function statsView(){
   const list=monthEx(),sum=list.reduce((a,e)=>a+e.amount,0);
-  const map=new Map();list.forEach(e=>map.set(e.cat,(map.get(e.cat)||0)+e.amount));
+  const map=new Map();list.forEach(e=>{const k=e.book==='ALLOWANCE'?ALLOW:e.cat;map.set(k,(map.get(k)||0)+e.amount)});
   const tot=[...map].sort((a,b)=>b[1]-a[1]);
   let h=headline('지출',sum,list);
   if(!tot.length)return h+`<div class="empty">이 달에는 지출이 없어요.</div>`;
@@ -218,7 +231,7 @@ function statsView(){
   return h;
 }
 function catsView(){
-  const n=id=>db.ex.filter(e=>e.cat===id).length;
+  const n=id=>db.shared.filter(e=>e.cat===id).length;
   return `<form class="add" id="addcat"><input id="newcat" placeholder="새 카테고리" maxlength="20" autocomplete="off"><button class="btn" id="addbtn" disabled>추가</button></form>`+
   '<div class="card">'+sortedCats().map(c=>`<div class="cat">${ci(c.id,'s')}<span>${esc(c.name)}</span><small>${n(c.id)}건</small><button class="icon" data-ren="${c.id}" aria-label="이름 바꾸기"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button><button class="icon" data-del="${c.id}" aria-label="삭제"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button></div>`).join('')+'</div>'+
   `<button class="ghost danger" id="reset">내가 쓴 기록 모두 지우기</button>`;
@@ -235,20 +248,29 @@ function dialog(title,body,okLabel,onOk,danger){
   scrim.querySelector('[data-ok]').addEventListener('click',async()=>{if(!onOk||(await onOk())!==false)close()});
 }
 
+// 위에서부터 먼저 맞는 규칙을 쓴다
 const RULES=[
+ ['양가',/부모님|시댁|처가|친정|양가|시부모|장인|장모|시어머니|시아버지/],
+ ['구독',/넷플릭스|유튜브 ?프리미엄|티빙|웨이브|디즈니|왓챠|쿠팡 ?와우|멜론|스포티파이|지니|구독|icloud|아이클라우드|구글 ?원/],
+ ['공과금',/전기|가스|수도|난방|공과금/],
+ ['주거/관리비',/관리비|월세|전세|대출|이자|집세/],
+ ['보험',/보험|실비|실손/],
+ ['여행',/여행|숙소|호텔|펜션|에어비앤비|항공|비행기|리조트/],
+ ['교통',/버스|지하철|택시|카카오t|기차|ktx|srt|주유|기름|톨게이트|통행료|주차|교통카드|티머니|따릉이|킥보드|세차|정비/],
+ ['통신비',/통신|핸드폰|휴대폰|폰요금|인터넷|skt|kt|lg ?u\+|알뜰폰/],
  ['카페/간식',/카페|커피|스타벅스|스벅|이디야|투썸|메가|컴포즈|빽다방|폴바셋|블루보틀|라떼|아메리카노|빵|베이커리|파리바게뜨|뚜레쥬르|케이크|디저트|아이스크림|배스킨|편의점 ?간식|과자|떡|도넛|던킨/],
- ['식비',/식당|밥|점심|저녁|아침|식사|배달|배민|요기요|쿠팡이츠|치킨|피자|햄버거|버거|맥도날드|롯데리아|김밥|분식|국밥|라면|짜장|중식|일식|초밥|고기|삼겹|마트|장보기|이마트|홈플러스|롯데마트|코스트코|트레이더스|식자재|반찬|과일|쌀|야채|채소|우유|계란/],
- ['교통',/버스|지하철|택시|카카오T|기차|ktx|srt|주유|기름|톨게이트|통행료|주차|교통카드|티머니|따릉이|킥보드|항공|비행기/i],
+ ['외식/배달',/식당|외식|점심|저녁|아침|식사|배달|배민|요기요|쿠팡이츠|치킨|피자|햄버거|버거|맥도날드|롯데리아|김밥|분식|국밥|라면|짜장|중식|일식|초밥|고기|삼겹|술|맥주/],
+ ['식비',/마트|장보기|이마트|홈플러스|롯데마트|코스트코|트레이더스|식자재|반찬|과일|쌀|야채|채소|우유|계란|컬리|쿠팡 ?프레시|정육/],
  ['생활용품',/다이소|세제|휴지|화장지|샴푸|치약|칫솔|생활용품|올리브영|드럭|청소|수건|건전지|쓰레기봉투|종량제/],
  ['의료',/병원|약국|약|의원|치과|안과|피부과|한의원|진료|검진|처방|내과|정형외과|이비인후과/],
- ['문화/여가',/영화|cgv|메가박스|롯데시네마|공연|콘서트|전시|넷플릭스|유튜브|티빙|웨이브|디즈니|멜론|스포티파이|게임|책|서점|교보|노래방|pc방|여행|숙소|호텔|헬스|운동|볼링/i],
+ ['문화/여가',/영화|cgv|메가박스|롯데시네마|공연|콘서트|전시|게임|책|서점|교보|노래방|pc방|헬스|운동|볼링|필라테스|요가/],
  ['경조사',/결혼|축의|부조|조의|장례|돌잔치|생일 ?선물|선물|부의/],
- ['쇼핑',/쇼핑|옷|티셔츠|바지|신발|가방|무신사|지그재그|에이블리|쿠팡|11번가|지마켓|g마켓|옥션|네이버 ?쇼핑|유니클로|자라|화장품|악세서리/i],
+ ['쇼핑',/쇼핑|옷|티셔츠|바지|신발|가방|무신사|지그재그|에이블리|쿠팡|11번가|지마켓|g마켓|옥션|네이버 ?쇼핑|유니클로|자라|화장품|악세서리/],
 ];
 function suggest(memo){
   const m=memo.trim().toLowerCase();if(!m)return null;
   const cnt=new Map();
-  db.ex.forEach(e=>{const em=(e.memo||'').trim().toLowerCase();if(em&&(em===m||(m.length>=2&&(em.includes(m)||m.includes(em)))))cnt.set(e.cat,(cnt.get(e.cat)||0)+(em===m?3:1))});
+  db.shared.forEach(e=>{const em=(e.memo||'').trim().toLowerCase();if(em&&(em===m||(m.length>=2&&(em.includes(m)||m.includes(em)))))cnt.set(e.cat,(cnt.get(e.cat)||0)+(em===m?3:1))});
   if(cnt.size){const [cat]=[...cnt].sort((a,b)=>b[1]-a[1])[0];if(db.cats.some(c=>c.id===cat))return {cat,why:'전에 쓴 기록'}}
   for(const [name,re] of RULES)if(re.test(m)){const c=db.cats.find(x=>x.name===name);if(c)return {cat:c.id,why:'추천'}}
   return null;
@@ -261,7 +283,7 @@ function editor(id){
   <div class="seg" style="margin:0" id="edbook"></div>
   <div class="field"><label for="amt">금액</label><div class="amt"><input id="amt" inputmode="numeric" autocomplete="off" placeholder="0" value="${f.amount?f.amount.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
   <div class="field"><label for="memo">어디에 썼나요? (메모, 선택)</label><input id="memo" maxlength="40" autocomplete="off" placeholder="예: 스타벅스, 버스, 다이소" value="${esc(f.memo)}"></div>
-  <div class="field"><label>카테고리 <span class="sug" id="sug"></span></label><div class="chips" id="chips"></div></div>
+  <div class="field" id="catf"><label>카테고리 <span class="sug" id="sug"></span></label><div class="chips" id="chips"></div></div>
   <div class="field"><label for="dt">날짜</label><input type="date" id="dt" value="${f.date}" required></div>
   <div class="hint" id="hint"></div>
   <div class="acts">${ex?'<button type="button" class="ghost danger" id="del">삭제</button>':''}<span class="sp"></span><button type="button" class="ghost" id="cancel">취소</button><button class="btn" id="saveb">저장</button></div></form>`;
@@ -273,8 +295,10 @@ function editor(id){
     $('chips').innerHTML=sortedCats().map(c=>`<button type="button" class="chip" data-c="${c.id}" aria-pressed="${f.cat===c.id}"${rec&&rec.cat===c.id&&f.cat!==c.id?' data-rec':''}>${esc(c.name)}</button>`).join('');
     $('chips').querySelectorAll('[data-rec]').forEach(b=>b.classList.add('rec'));
     $('sug').textContent=rec?(f.cat===rec.cat&&!picked?'· '+rec.why+'으로 골랐어요':f.cat!==rec.cat?'· 추천: '+catName(rec.cat):''):'';
-    $('saveb').disabled=!(f.amount>0&&f.cat&&f.date);
-    $('hint').textContent=!f.amount?'':!f.cat?'카테고리를 골라주세요.':'';
+    // 용돈은 카테고리 없이 기록
+    const al=f.book==='ALLOWANCE';$('catf').hidden=al;
+    $('saveb').disabled=!(f.amount>0&&(al||f.cat)&&f.date);
+    $('hint').textContent=!f.amount||al?'':!f.cat?'카테고리를 골라주세요.':'';
   };
   draw();
   sheet.addEventListener('click',e=>{
@@ -291,8 +315,8 @@ function editor(id){
   $('cancel').addEventListener('click',close);
   $('del')?.addEventListener('click',()=>dialog('이 지출을 삭제할까요?','','삭제',()=>{deleteDoc(doc(expCol(ex.book),ex.id))},true));
   sheet.addEventListener('submit',e=>{
-    e.preventDefault();if(!(f.amount>0&&f.cat&&f.date))return;
-    const r={id:ex?ex.id:'',book:f.book,amount:f.amount,cat:f.cat,date:f.date,memo:f.memo.trim(),
+    e.preventDefault();const al=f.book==='ALLOWANCE';if(!(f.amount>0&&(al||f.cat)&&f.date))return;
+    const r={id:ex?ex.id:'',book:f.book,amount:f.amount,cat:al?'':f.cat,date:f.date,memo:f.memo.trim(),
       by:ex?ex.by:ME.name,byUid:ex?ex.byUid:ME.uid,createdAt:ex?ex.createdAt:Date.now()};
     saveExpense(ex,r);
     const [y,m]=f.date.split('-').map(Number);st.y=y;st.m=m;if(VIEW==='cal')st.sel=f.date;
@@ -319,7 +343,7 @@ $('main').addEventListener('click',e=>{
     setTimeout(()=>$('rn')?.select(),30);return}
   const dl=e.target.closest('[data-del]');
   if(dl){const c=db.cats.find(x=>x.id===dl.dataset.del);
-    if(db.ex.some(x=>x.cat===c.id))return dialog('',`<p>'${esc(c.name)}'에 기록된 지출이 있어서 삭제할 수 없어요. 이름을 바꾸거나 지출의 카테고리를 먼저 바꿔주세요.</p>`,'확인');
+    if(db.shared.some(x=>x.cat===c.id))return dialog('',`<p>'${esc(c.name)}'에 기록된 지출이 있어서 삭제할 수 없어요. 이름을 바꾸거나 지출의 카테고리를 먼저 바꿔주세요.</p>`,'확인');
     return dialog(`'${esc(c.name)}' 삭제할까요?`,'','삭제',()=>{deleteDoc(doc(fs,'households',ME.hid,'categories',c.id))},true)}
   if(e.target.id==='copy'){const b=e.target;const done=()=>{b.textContent='복사했어요';setTimeout(()=>{if(b.isConnected)b.textContent='복사'},1500)};try{navigator.clipboard.writeText(db.share.code).then(done,done)}catch(_){done()}return}
   if(e.target.id==='join'){
