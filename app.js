@@ -253,7 +253,7 @@ function dayRows(list){
     h+=`<div class="card"><div class="day"><span>${dayLabel(d)}</span><span>${won(it.reduce((a,e)=>a+e.amount,0))}</span></div>`;
     h+=it.map(e=>{const al=e.book==='ALLOWANCE';
       // 용돈은 카테고리 없이 메모가 제목
-      const sub=[st.book?null:BL[e.book],!al&&db.share.members.length>1?e.by:null,!al&&e.memo||null].filter(Boolean).join(' · ');
+      const sub=[st.book?null:BL[e.book],!al&&e.memo||null].filter(Boolean).join(' · ');
       return `<button class="row" data-edit="${e.id}">${ci(al?ALLOW:e.cat)}<span class="t"><div>${esc(al?(e.memo||'용돈'):catName(e.cat))}</div>${sub?`<small>${esc(sub)}</small>`:''}</span><span class="a">${won(e.amount)}</span></button>`}).join('')+'</div>';
   }
   return h;
@@ -317,7 +317,7 @@ function editor(id){
   const ex=id?db.ex.find(e=>e.id===id):null;
   const f=ex?{...ex}:{book:st.book||'LIVING',amount:0,cat:'',date:iso(new Date()),memo:''};
   if(!ex){const t=new Date();if(st.tab==='list'&&VIEW==='cal'&&st.sel)f.date=st.sel;else if(t.getFullYear()!==st.y||t.getMonth()+1!==st.m)f.date=st.y+'-'+pad(st.m)+'-01'}
-  scrim.innerHTML=`<form class="sheet" id="ed" role="dialog" aria-modal="true"><div class="grab"></div><h2>${ex?'지출 수정':'지출 추가'}</h2>
+  scrim.innerHTML=`<form class="sheet" id="ed" role="dialog" aria-modal="true"><div class="grab"></div><h2>${ex?'지출 수정':'지출 추가'}</h2>${ex&&ex.book==='LIVING'&&ex.by&&db.share.members.length>1?`<p class="by">${esc(ex.by)}님이 기록했어요</p>`:''}
   <div class="seg" style="margin:0" id="edbook"></div>
   <div class="field"><label for="amt">금액</label><div class="amt"><input id="amt" inputmode="numeric" autocomplete="off" placeholder="0" value="${f.amount?f.amount.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
   <div class="field"><label for="memo">어디에 썼나요? (메모, 선택)</label><input id="memo" maxlength="40" autocomplete="off" placeholder="예: 스타벅스, 버스, 다이소" value="${esc(f.memo)}"></div>
