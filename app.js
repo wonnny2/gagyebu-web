@@ -14,7 +14,7 @@ const fs = initializeFirestore(app, { localCache: persistentLocalCache({ tabMana
 
 const BOOKS=[['LIVING','생활비'],['ALLOWANCE','용돈']];
 const BL=Object.fromEntries(BOOKS);
-const DEFAULT=["식비","카페/간식","교통","쇼핑","생활용품","의료","문화/여가","경조사","기타"];
+const DEFAULT=["식비","카페/간식","교통","쇼핑","생활용품","의료","문화/여가","경조사","용돈","기타"];
 const CI={
  '식비':['#3182f6','rice_bowl'],
  '카페/간식':['#b5835a','local_cafe'],
@@ -24,6 +24,7 @@ const CI={
  '의료':['#22b573','medical_services'],
  '문화/여가':['#8b5cf6','movie'],
  '경조사':['#e36ba3','redeem'],
+ '용돈':['#ff8a3d','savings'],
  '기타':['#8b95a1','more_horiz'],
 };
 const COLORS=['#23409a','#e2553f','#2f8f83','#c48a12','#7b4fb8','#3a7bd5','#c2477a','#6a7a2c','#8a8f9c','#1f6f9e','#b0613a','#5b5fc7'];
