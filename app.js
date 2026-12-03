@@ -1,0 +1,354 @@
+// 가계부 웹앱. 화면은 prototype/index.html, 데이터 구조는 안드로이드 앱(CloudRepository.kt)과 같다.
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import { getAuth, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+  collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where,
+  writeBatch, serverTimestamp,
+} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+import { firebaseConfig } from './config.js';
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const fs = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+
+const BOOKS=[['LIVING','생활비'],['ALLOWANCE','용돈']];
+const BL=Object.fromEntries(BOOKS);
+const DEFAULT=["식비","카페/간식","교통","쇼핑","생활용품","의료","문화/여가","경조사","기타"];
+const CI={
+ '식비':['#3182f6','rice_bowl'],
+ '카페/간식':['#b5835a','local_cafe'],
+ '교통':['#3fc1b0','directions_car'],
+ '쇼핑':['#f04452','shopping_bag'],
+ '생활용품':['#ffb331','home'],
+ '의료':['#22b573','medical_services'],
+ '문화/여가':['#8b5cf6','movie'],
+ '경조사':['#e36ba3','redeem'],
+ '기타':['#8b95a1','more_horiz'],
+};
+const COLORS=['#23409a','#e2553f','#2f8f83','#c48a12','#7b4fb8','#3a7bd5','#c2477a','#6a7a2c','#8a8f9c','#1f6f9e','#b0613a','#5b5fc7'];
+const AV=['#3182f6','#f04452','#22b573','#8b5cf6','#ffb331'];
+const pad=n=>String(n).padStart(2,'0');
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const won=n=>n.toLocaleString('ko-KR')+'원';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const WD=['일','월','화','수','목','금','토'];
+const dayLabel=s=>{const [y,m,d]=s.split('-').map(Number);return m+'월 '+d+'일 ('+WD[new Date(y,m-1,d).getDay()]+')'};
+// 앱은 날짜를 epochDay(1970-01-01 부터 일 수)로 저장
+const toEpoch=s=>{const [y,m,d]=s.split('-').map(Number);return Math.round(Date.UTC(y,m-1,d)/86400000)};
+const fromEpoch=n=>{const d=new Date(n*86400000);return d.getUTCFullYear()+'-'+pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())};
+const mkCode=()=>Array.from({length:6},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random()*32)]).join('');
+
+// ---------- 상태 ----------
+// db.ex: {id, book, amount, cat, date, memo, by, byUid, createdAt}
+let db={cats:[],shared:[],priv:[],get ex(){return this.shared.concat(this.priv)},share:{code:'',members:[]}};
+let ME=null; // {uid,name,hid}
+let unsub=[];
+
+let SET={book:'',view:'cal'};try{SET={...SET,...JSON.parse(localStorage.getItem('gagyebu-settings')||'{}')}}catch(e){}
+const saveSet=()=>{try{localStorage.setItem('gagyebu-settings',JSON.stringify(SET))}catch(e){}};
+const now=new Date();
+let VIEW=SET.view,PREV='list';
+const st={sel:iso(now),tab:'list',y:now.getFullYear(),m:now.getMonth()+1,book:SET.book||null};
+const $=id=>document.getElementById(id);
+const sortedCats=()=>db.cats.slice().sort((a,b)=>a.sort-b.sort||a.name.localeCompare(b.name));
+const catName=id=>(db.cats.find(c=>c.id===id)||{name:'삭제된 카테고리'}).name;
+const catColor=id=>{const c=db.cats.find(x=>x.id===id);if(c&&CI[c.name])return CI[c.name][0];const i=sortedCats().findIndex(c=>c.id===id);return COLORS[(i<0?0:i)%COLORS.length]};
+const ci=(id,cls='')=>{const c=db.cats.find(x=>x.id===id),m=c&&CI[c.name];return `<i class="ci ${cls}" aria-hidden="true" style="background:${catColor(id)}">${m?`<span class="ms">${m[1]}</span>`:esc((c?c.name:'?').slice(0,1))}</i>`};
+const monthEx=()=>{const p=st.y+'-'+pad(st.m)+'-';return db.ex.filter(e=>e.date.startsWith(p)&&(!st.book||e.book===st.book)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt)};
+
+// ---------- Firestore (안드로이드 앱과 같은 구조) ----------
+const H=hid=>doc(fs,'households',hid);
+const U=uid=>doc(fs,'users',uid);
+const expCol=(book)=>book==='LIVING'?collection(fs,'households',ME.hid,'expenses'):collection(fs,'users',ME.uid,'expenses');
+const toEx=d=>{const x=d.data();if(!x.book||x.amount==null||!x.categoryId||x.epochDay==null)return null;
+  return {id:d.id,book:x.book,amount:x.amount,cat:x.categoryId,date:fromEpoch(x.epochDay),memo:x.memo||'',by:x.createdByName||'',byUid:x.createdBy||'',createdAt:x.createdAt||0}};
+const toDoc=e=>({book:e.book,amount:e.amount,categoryId:e.cat,epochDay:toEpoch(e.date),memo:e.memo,createdBy:e.byUid,createdByName:e.by,createdAt:e.createdAt});
+
+async function ensureHousehold(user,name){
+  const u=await getDoc(U(user.uid));
+  const hid=u.exists()?u.data().householdId:null;
+  if(hid){const m=await getDoc(doc(fs,'households',hid,'members',user.uid));if(m.exists())return hid}
+  const ref=doc(collection(fs,'households'));
+  const code=mkCode();
+  await setDoc(ref,{owner:user.uid,inviteCode:code,createdAt:serverTimestamp()});
+  await setDoc(doc(ref,'members',user.uid),{name,code});
+  await setDoc(doc(fs,'invites',code),{householdId:ref.id});
+  const b=writeBatch(fs);
+  DEFAULT.forEach((n,i)=>b.set(doc(collection(ref,'categories')),{name:n,sortOrder:i}));
+  await b.commit();
+  await setDoc(U(user.uid),{householdId:ref.id,name});
+  return ref.id;
+}
+
+function listen(){
+  unsub.forEach(f=>f());unsub=[];
+  const hid=ME.hid;
+  unsub.push(onSnapshot(H(hid),s=>{db.share.code=s.data()?.inviteCode||'';render()}));
+  unsub.push(onSnapshot(collection(fs,'households',hid,'members'),s=>{db.share.members=s.docs.map(d=>({uid:d.id,name:d.data().name||''}));render()}));
+  unsub.push(onSnapshot(collection(fs,'households',hid,'categories'),s=>{db.cats=s.docs.map(d=>({id:d.id,name:d.data().name,sort:d.data().sortOrder||0})).filter(c=>c.name);render()}));
+  unsub.push(onSnapshot(collection(fs,'households',hid,'expenses'),s=>{db.shared=s.docs.map(toEx).filter(Boolean);render()}));
+  unsub.push(onSnapshot(collection(fs,'users',ME.uid,'expenses'),s=>{db.priv=s.docs.map(toEx).filter(Boolean);render()}));
+}
+
+async function joinHousehold(code){
+  const inv=await getDoc(doc(fs,'invites',code));
+  const newHid=inv.exists()?inv.data().householdId:null;
+  if(!newHid)throw new Error('notfound');
+  const oldHid=ME.hid;if(newHid===oldHid)return;
+  await setDoc(doc(fs,'households',newHid,'members',ME.uid),{name:ME.name,code});
+  const oldCats=Object.fromEntries((await getDocs(collection(fs,'households',oldHid,'categories'))).docs.map(d=>[d.id,d.data().name||'']));
+  const newDocs=(await getDocs(collection(fs,'households',newHid,'categories'))).docs;
+  const byName=new Map(newDocs.map(d=>[d.data().name||'',d.id]));
+  let next=Math.max(0,...newDocs.map(d=>d.data().sortOrder||0))+1;
+  const b=writeBatch(fs);
+  const mapCat=oid=>{const n=oldCats[oid]||'기타';if(!byName.has(n)){const r=doc(collection(fs,'households',newHid,'categories'));b.set(r,{name:n,sortOrder:next++});byName.set(n,r.id)}return byName.get(n)};
+  const mine=(await getDocs(query(collection(fs,'households',oldHid,'expenses'),where('createdBy','==',ME.uid)))).docs;
+  mine.forEach(d=>{const e=toEx(d);if(!e)return;b.set(doc(fs,'households',newHid,'expenses',d.id),toDoc({...e,cat:mapCat(e.cat)}));b.delete(d.ref)});
+  (await getDocs(collection(fs,'users',ME.uid,'expenses'))).docs.forEach(d=>{const e=toEx(d);if(e)b.update(d.ref,{categoryId:mapCat(e.cat)})});
+  await b.commit();
+  try{await deleteDoc(doc(fs,'households',oldHid,'members',ME.uid))}catch(e){}
+  await setDoc(U(ME.uid),{householdId:newHid,name:ME.name},{merge:true});
+  ME.hid=newHid;listen();
+}
+
+function saveExpense(old,e){
+  if(old&&old.book!==e.book)deleteDoc(doc(expCol(old.book),old.id));
+  const ref=e.id?doc(expCol(e.book),e.id):doc(expCol(e.book));
+  setDoc(ref,toDoc(e));
+}
+
+// ---------- 화면 (프로토타입과 같음) ----------
+function render(){
+  if(!ME)return;
+  $('title').textContent=st.tab==='cats'?'카테고리 관리':st.tab==='set'?'설정':'가계부';
+  $('top').hidden=st.tab==='cats'||st.tab==='set';
+  $('fab').hidden=st.tab==='cats'||st.tab==='set';
+  $('back').hidden=st.tab!=='set';$('gear').hidden=st.tab==='set';
+  $('mlabel').textContent=st.y+'년 '+st.m+'월';
+  $('books').innerHTML=[[null,'전체'],...BOOKS].map(([k,l])=>`<button data-book="${k||''}" aria-pressed="${st.book===k}">${l}</button>`).join('');
+  document.querySelectorAll('#nav button').forEach(b=>b.dataset.tab===st.tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
+  // 입력 중인 칸이 있으면 다시 그리지 않음
+  const a=document.activeElement;if(a&&$('main').contains(a)&&a.tagName==='INPUT')return;
+  $('main').innerHTML=st.tab==='list'?listView():st.tab==='stats'?statsView():st.tab==='set'?setView():catsView();
+}
+function setView(){
+  const o=(grp,val,label,sub,cur)=>`<button class="opt" role="radio" data-set="${grp}" data-val="${val}" aria-checked="${cur===val}"><i class="radio"></i><span>${label}${sub?`<small>${sub}</small>`:''}</span></button>`;
+  const mem=db.share.members.slice().sort((a,b)=>(a.uid===ME.uid?0:1)-(b.uid===ME.uid?0:1));
+  const share=`<div class="sec">생활비 같이 쓰기</div><div class="card">
+    <div class="kv"><span>초대 코드</span><b>${esc(db.share.code||'······')}</b><button class="ghost" id="copy">복사</button></div>
+    <div style="padding:10px 0 4px;font-size:14px;color:var(--mute)">멤버</div>
+    ${mem.map((m,i)=>`<div class="mem"><i class="av" style="background:${AV[i%AV.length]}">${esc(m.name.slice(0,1))}</i><span>${m.uid===ME.uid?'나':esc(m.name)}</span></div>`).join('')}
+    <button class="wide" id="join">초대 코드로 참여하기</button><div style="height:12px"></div></div>`;
+  return share+`<div class="sec">앱을 열 때 먼저 보여줄 장부</div><div role="radiogroup">`+
+    [['','전체','생활비와 용돈을 모두'],...BOOKS.map(([k,l])=>[k,l,l+'만'])].map(([k,l,s])=>o('book',k,l,s,SET.book)).join('')+
+    `</div><div class="sec">내역 기본 보기</div><div role="radiogroup">`+
+    [['cal','달력'],['list','목록']].map(([k,l])=>o('view',k,l,'',SET.view)).join('')+
+    `</div><p class="note">화면 위 버튼으로 잠깐 바꾼 건 저장되지 않고, 다음에 열면 여기서 고른 장부와 보기로 시작해요.</p><button class="ghost logout" id="logout">로그아웃</button>`;
+}
+function headline(lead,total,list){
+  return `<div class="head"><p>${st.m}월 ${st.book?BL[st.book]+' ':''}${lead}</p><h1>${won(total)}</h1>${splitLine(list)}</div>`;
+}
+function splitLine(list){
+  if(st.book)return '';
+  const s=k=>list.filter(e=>e.book===k).reduce((a,e)=>a+e.amount,0);
+  return `<div class="split">${BOOKS.map(([k,l])=>`<span>${l} <b>${won(s(k))}</b></span>`).join('')}</div>`;
+}
+function listView(){
+  const list=monthEx(),total=list.reduce((a,e)=>a+e.amount,0);
+  let h=headline('지출',total,list);
+  h+=`<div class="vt"><div class="seg">${[['cal','달력'],['list','목록']].map(([k,l])=>`<button data-view="${k}" aria-pressed="${VIEW===k}">${l}</button>`).join('')}</div></div>`;
+  if(VIEW==='cal')return h+calView(list);
+  if(!list.length)return h+`<div class="empty">아직 기록이 없어요.<br>+ 버튼으로 추가하세요.</div>`;
+  return h+dayRows(list);
+}
+const pickSel=()=>{const t=iso(new Date());return t.startsWith(st.y+'-'+pad(st.m))?t:null};
+function calView(list){
+  const first=new Date(st.y,st.m-1,1).getDay(),last=new Date(st.y,st.m,0).getDate(),today=iso(new Date());
+  const tot={};list.forEach(e=>tot[e.date]=(tot[e.date]||0)+e.amount);
+  const mx=Math.max(1,...Object.values(tot));
+  let h='<div class="card"><div class="cal" role="grid" aria-label="달력">'+WD.map(w=>`<div class="wd">${w}</div>`).join('');
+  for(let i=0;i<first;i++)h+='<span class="c blank"></span>';
+  for(let d=1;d<=last;d++){
+    const ds=st.y+'-'+pad(st.m)+'-'+pad(d),v=tot[ds]||0,wd=(first+d-1)%7;
+    h+=`<button class="c${wd===0?' sun':wd===6?' sat':''}${ds===today?' today':''}${v?' has':''}" style="--w:${v?Math.round(6+v/mx*22):0}%" data-day="${ds}" aria-pressed="${st.sel===ds}" aria-label="${dayLabel(ds)} ${v?won(v):'지출 없음'}"><b>${d}</b>${v?`<em${v>=1000000?' class="l"':''}>${v.toLocaleString('ko-KR')}</em>`:''}</button>`;
+  }
+  h+='</div></div>';
+  if(!st.sel)return h+`<div class="empty" style="padding:24px 16px">${list.length?'날짜를 누르면 그날 지출이 보여요.':'아직 기록이 없어요.<br>+ 버튼으로 추가하세요.'}</div>`;
+  const it=list.filter(e=>e.date===st.sel);
+  if(!it.length)return h+`<div class="empty" style="padding:24px 16px">${dayLabel(st.sel)}에는 지출이 없어요.</div>`;
+  return h+dayRows(it);
+}
+function dayRows(list){
+  let h='';
+  const days=[...new Set(list.map(e=>e.date))];
+  for(const d of days){
+    const it=list.filter(e=>e.date===d);
+    h+=`<div class="card"><div class="day"><span>${dayLabel(d)}</span><span>${won(it.reduce((a,e)=>a+e.amount,0))}</span></div>`;
+    h+=it.map(e=>{const sub=[st.book?null:BL[e.book],e.book==='LIVING'&&db.share.members.length>1?e.by:null,e.memo||null].filter(Boolean).join(' · ');
+      return `<button class="row" data-edit="${e.id}">${ci(e.cat)}<span class="t"><div>${esc(catName(e.cat))}</div>${sub?`<small>${esc(sub)}</small>`:''}</span><span class="a">${won(e.amount)}</span></button>`}).join('')+'</div>';
+  }
+  return h;
+}
+function statsView(){
+  const list=monthEx(),sum=list.reduce((a,e)=>a+e.amount,0);
+  const map=new Map();list.forEach(e=>map.set(e.cat,(map.get(e.cat)||0)+e.amount));
+  const tot=[...map].sort((a,b)=>b[1]-a[1]);
+  let h=headline('지출',sum,list);
+  if(!tot.length)return h+`<div class="empty">이 달에는 지출이 없어요.</div>`;
+  h+='<div class="card">'+tot.map(([c,v])=>`<div class="row">${ci(c)}<span class="t"><div>${esc(catName(c))}</div><small>${(v/sum*100).toFixed(1)}%</small></span><span class="a">${won(v)}</span></div>`).join('')+'</div>';
+  return h;
+}
+function catsView(){
+  const n=id=>db.ex.filter(e=>e.cat===id).length;
+  return `<form class="add" id="addcat"><input id="newcat" placeholder="새 카테고리" maxlength="20" autocomplete="off"><button class="btn" id="addbtn" disabled>추가</button></form>`+
+  '<div class="card">'+sortedCats().map(c=>`<div class="cat">${ci(c.id,'s')}<span>${esc(c.name)}</span><small>${n(c.id)}건</small><button class="icon" data-ren="${c.id}" aria-label="이름 바꾸기"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button><button class="icon" data-del="${c.id}" aria-label="삭제"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button></div>`).join('')+'</div>'+
+  `<button class="ghost danger" id="reset">내가 쓴 기록 모두 지우기</button>`;
+}
+
+const scrim=$('scrim');
+const close=()=>{scrim.classList.remove('on');scrim.innerHTML=''};
+scrim.addEventListener('click',e=>{if(e.target===scrim)close()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
+function dialog(title,body,okLabel,onOk,danger){
+  scrim.innerHTML=`<div class="dlg" role="dialog" aria-modal="true">${title?`<h3>${title}</h3>`:''}${body}<div class="acts"><span class="sp"></span>${onOk?'<button class="ghost" data-x>취소</button>':''}<button class="ghost ${danger?'danger':''}" data-ok>${okLabel}</button></div></div>`;
+  scrim.classList.add('on');
+  scrim.querySelector('[data-x]')?.addEventListener('click',close);
+  scrim.querySelector('[data-ok]').addEventListener('click',async()=>{if(!onOk||(await onOk())!==false)close()});
+}
+
+const RULES=[
+ ['카페/간식',/카페|커피|스타벅스|스벅|이디야|투썸|메가|컴포즈|빽다방|폴바셋|블루보틀|라떼|아메리카노|빵|베이커리|파리바게뜨|뚜레쥬르|케이크|디저트|아이스크림|배스킨|편의점 ?간식|과자|떡|도넛|던킨/],
+ ['식비',/식당|밥|점심|저녁|아침|식사|배달|배민|요기요|쿠팡이츠|치킨|피자|햄버거|버거|맥도날드|롯데리아|김밥|분식|국밥|라면|짜장|중식|일식|초밥|고기|삼겹|마트|장보기|이마트|홈플러스|롯데마트|코스트코|트레이더스|식자재|반찬|과일|쌀|야채|채소|우유|계란/],
+ ['교통',/버스|지하철|택시|카카오T|기차|ktx|srt|주유|기름|톨게이트|통행료|주차|교통카드|티머니|따릉이|킥보드|항공|비행기/i],
+ ['생활용품',/다이소|세제|휴지|화장지|샴푸|치약|칫솔|생활용품|올리브영|드럭|청소|수건|건전지|쓰레기봉투|종량제/],
+ ['의료',/병원|약국|약|의원|치과|안과|피부과|한의원|진료|검진|처방|내과|정형외과|이비인후과/],
+ ['문화/여가',/영화|cgv|메가박스|롯데시네마|공연|콘서트|전시|넷플릭스|유튜브|티빙|웨이브|디즈니|멜론|스포티파이|게임|책|서점|교보|노래방|pc방|여행|숙소|호텔|헬스|운동|볼링/i],
+ ['경조사',/결혼|축의|부조|조의|장례|돌잔치|생일 ?선물|선물|부의/],
+ ['쇼핑',/쇼핑|옷|티셔츠|바지|신발|가방|무신사|지그재그|에이블리|쿠팡|11번가|지마켓|g마켓|옥션|네이버 ?쇼핑|유니클로|자라|화장품|악세서리/i],
+];
+function suggest(memo){
+  const m=memo.trim().toLowerCase();if(!m)return null;
+  const cnt=new Map();
+  db.ex.forEach(e=>{const em=(e.memo||'').trim().toLowerCase();if(em&&(em===m||(m.length>=2&&(em.includes(m)||m.includes(em)))))cnt.set(e.cat,(cnt.get(e.cat)||0)+(em===m?3:1))});
+  if(cnt.size){const [cat]=[...cnt].sort((a,b)=>b[1]-a[1])[0];if(db.cats.some(c=>c.id===cat))return {cat,why:'전에 쓴 기록'}}
+  for(const [name,re] of RULES)if(re.test(m)){const c=db.cats.find(x=>x.name===name);if(c)return {cat:c.id,why:'추천'}}
+  return null;
+}
+function editor(id){
+  const ex=id?db.ex.find(e=>e.id===id):null;
+  const f=ex?{...ex}:{book:st.book||'LIVING',amount:0,cat:'',date:iso(new Date()),memo:''};
+  if(!ex){const t=new Date();if(st.tab==='list'&&VIEW==='cal'&&st.sel)f.date=st.sel;else if(t.getFullYear()!==st.y||t.getMonth()+1!==st.m)f.date=st.y+'-'+pad(st.m)+'-01'}
+  scrim.innerHTML=`<form class="sheet" id="ed" role="dialog" aria-modal="true"><div class="grab"></div><h2>${ex?'지출 수정':'지출 추가'}</h2>
+  <div class="seg" style="margin:0" id="edbook"></div>
+  <div class="field"><label for="amt">금액</label><div class="amt"><input id="amt" inputmode="numeric" autocomplete="off" placeholder="0" value="${f.amount?f.amount.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
+  <div class="field"><label for="memo">어디에 썼나요? (메모, 선택)</label><input id="memo" maxlength="40" autocomplete="off" placeholder="예: 스타벅스, 버스, 다이소" value="${esc(f.memo)}"></div>
+  <div class="field"><label>카테고리 <span class="sug" id="sug"></span></label><div class="chips" id="chips"></div></div>
+  <div class="field"><label for="dt">날짜</label><input type="date" id="dt" value="${f.date}" required></div>
+  <div class="hint" id="hint"></div>
+  <div class="acts">${ex?'<button type="button" class="ghost danger" id="del">삭제</button>':''}<span class="sp"></span><button type="button" class="ghost" id="cancel">취소</button><button class="btn" id="saveb">저장</button></div></form>`;
+  scrim.classList.add('on');
+  const sheet=$('ed');
+  let picked=!!ex,rec=null;
+  const draw=()=>{
+    $('edbook').innerHTML=BOOKS.map(([k,l])=>`<button type="button" data-b="${k}" aria-pressed="${f.book===k}">${l}</button>`).join('');
+    $('chips').innerHTML=sortedCats().map(c=>`<button type="button" class="chip" data-c="${c.id}" aria-pressed="${f.cat===c.id}"${rec&&rec.cat===c.id&&f.cat!==c.id?' data-rec':''}>${esc(c.name)}</button>`).join('');
+    $('chips').querySelectorAll('[data-rec]').forEach(b=>b.classList.add('rec'));
+    $('sug').textContent=rec?(f.cat===rec.cat&&!picked?'· '+rec.why+'으로 골랐어요':f.cat!==rec.cat?'· 추천: '+catName(rec.cat):''):'';
+    $('saveb').disabled=!(f.amount>0&&f.cat&&f.date);
+    $('hint').textContent=!f.amount?'':!f.cat?'카테고리를 골라주세요.':'';
+  };
+  draw();
+  sheet.addEventListener('click',e=>{
+    const b=e.target.closest('[data-b]'),c=e.target.closest('[data-c]');
+    if(b){f.book=b.dataset.b;draw()}
+    if(c){f.cat=c.dataset.c;picked=true;draw()}
+  });
+  $('amt').addEventListener('input',e=>{
+    const d=e.target.value.replace(/\D/g,'').slice(0,12).replace(/^0+/,'');
+    f.amount=d?Number(d):0;e.target.value=d?f.amount.toLocaleString('ko-KR'):'';draw();
+  });
+  $('dt').addEventListener('change',e=>{f.date=e.target.value;draw()});
+  $('memo').addEventListener('input',e=>{f.memo=e.target.value;rec=suggest(f.memo);if(rec&&!picked)f.cat=rec.cat;else if(!rec&&!picked)f.cat='';draw()});
+  $('cancel').addEventListener('click',close);
+  $('del')?.addEventListener('click',()=>dialog('이 지출을 삭제할까요?','','삭제',()=>{deleteDoc(doc(expCol(ex.book),ex.id))},true));
+  sheet.addEventListener('submit',e=>{
+    e.preventDefault();if(!(f.amount>0&&f.cat&&f.date))return;
+    const r={id:ex?ex.id:'',book:f.book,amount:f.amount,cat:f.cat,date:f.date,memo:f.memo.trim(),
+      by:ex?ex.by:ME.name,byUid:ex?ex.byUid:ME.uid,createdAt:ex?ex.createdAt:Date.now()};
+    saveExpense(ex,r);
+    const [y,m]=f.date.split('-').map(Number);st.y=y;st.m=m;if(VIEW==='cal')st.sel=f.date;
+    close();render();
+  });
+  if(!ex)setTimeout(()=>$('amt')?.focus(),50);
+}
+
+$('prev').addEventListener('click',()=>{st.m--;if(st.m<1){st.m=12;st.y--}st.sel=pickSel();render()});
+$('next').addEventListener('click',()=>{st.m++;if(st.m>12){st.m=1;st.y++}st.sel=pickSel();render()});
+$('books').addEventListener('click',e=>{const b=e.target.closest('[data-book]');if(b){st.book=b.dataset.book||null;render()}});
+$('nav').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b){st.tab=b.dataset.tab;render();scrollTo(0,0)}});
+$('fab').addEventListener('click',()=>editor(''));
+$('gear').addEventListener('click',()=>{PREV=st.tab;st.tab='set';render();scrollTo(0,0)});
+$('back').addEventListener('click',()=>{st.tab=PREV;render()});
+$('main').addEventListener('click',e=>{
+  const dv=e.target.closest('[data-view]');if(dv){VIEW=dv.dataset.view;return render()}
+  const dd=e.target.closest('[data-day]');if(dd){st.sel=st.sel===dd.dataset.day?null:dd.dataset.day;return render()}
+  const so=e.target.closest('[data-set]');if(so){SET[so.dataset.set]=so.dataset.val;saveSet();if(so.dataset.set==='book')st.book=SET.book||null;else VIEW=SET.view;return render()}
+  const ed=e.target.closest('[data-edit]');if(ed)return editor(ed.dataset.edit);
+  const rn=e.target.closest('[data-ren]');
+  if(rn){const c=db.cats.find(x=>x.id===rn.dataset.ren);
+    dialog('이름 바꾸기',`<div class="field"><input id="rn" maxlength="20" value="${esc(c.name)}"></div>`,'저장',()=>{const v=$('rn').value.trim();if(!v)return false;updateDoc(doc(fs,'households',ME.hid,'categories',c.id),{name:v})});
+    setTimeout(()=>$('rn')?.select(),30);return}
+  const dl=e.target.closest('[data-del]');
+  if(dl){const c=db.cats.find(x=>x.id===dl.dataset.del);
+    if(db.ex.some(x=>x.cat===c.id))return dialog('',`<p>'${esc(c.name)}'에 기록된 지출이 있어서 삭제할 수 없어요. 이름을 바꾸거나 지출의 카테고리를 먼저 바꿔주세요.</p>`,'확인');
+    return dialog(`'${esc(c.name)}' 삭제할까요?`,'','삭제',()=>{deleteDoc(doc(fs,'households',ME.hid,'categories',c.id))},true)}
+  if(e.target.id==='copy'){const b=e.target;const done=()=>{b.textContent='복사했어요';setTimeout(()=>{if(b.isConnected)b.textContent='복사'},1500)};try{navigator.clipboard.writeText(db.share.code).then(done,done)}catch(_){done()}return}
+  if(e.target.id==='join'){
+    dialog('초대 코드로 참여하기',`<div class="field"><input id="jc" class="code" maxlength="6" autocomplete="off" placeholder="K7Q2MX"></div><p style="margin-top:12px">참여하면 내 생활비 기록이 그 가계부로 옮겨져요.</p><div class="hint" id="jh"></div>`,'참여',async()=>{
+      const v=$('jc').value.trim().toUpperCase();
+      if(!/^[A-Z0-9]{6}$/.test(v)){$('jh').textContent='6자리 코드를 넣어주세요.';return false}
+      if(v===db.share.code){$('jh').textContent='내 가계부의 코드예요.';return false}
+      $('jh').textContent='참여하는 중…';
+      try{await joinHousehold(v)}catch(err){$('jh').textContent=err.message==='notfound'?'코드를 찾을 수 없어요.':'참여하지 못했어요. 인터넷 연결을 확인해주세요.';return false}
+    });
+    setTimeout(()=>$('jc')?.focus(),30);return}
+  if(e.target.id==='logout'){dialog('로그아웃할까요?','<p>다시 로그인하면 기록이 그대로 있어요.</p>','로그아웃',()=>{signOut(auth)});return}
+  if(e.target.id==='reset')return dialog('내가 쓴 기록을 모두 지울까요?','<p>내가 적은 생활비와 내 용돈 기록이 모두 사라져요. 같이 쓰는 사람의 기록과 카테고리는 남아요.</p>','지우기',async()=>{
+    const docs=[...db.shared.filter(x=>x.byUid===ME.uid).map(x=>doc(fs,'households',ME.hid,'expenses',x.id)),...db.priv.map(x=>doc(fs,'users',ME.uid,'expenses',x.id))];
+    for(let i=0;i<docs.length;i+=400){const b=writeBatch(fs);docs.slice(i,i+400).forEach(r=>b.delete(r));await b.commit()}
+  },true);
+});
+$('main').addEventListener('input',e=>{if(e.target.id==='newcat')$('addbtn').disabled=!e.target.value.trim()});
+$('main').addEventListener('submit',e=>{
+  if(e.target.id!=='addcat')return;e.preventDefault();
+  const v=$('newcat').value.trim();if(!v)return;
+  if(db.cats.some(c=>c.name===v))return dialog('',`<p>'${esc(v)}' 카테고리가 이미 있어요.</p>`,'확인');
+  const mx=Math.max(0,...db.cats.map(c=>c.sort));
+  setDoc(doc(collection(fs,'households',ME.hid,'categories')),{name:v,sortOrder:mx+1});
+  $('newcat').value='';$('addbtn').disabled=true;$('newcat').blur();
+});
+
+// ---------- 로그인 ----------
+const startMsg=t=>{$('smsg').textContent=t||''};
+$('gsign').addEventListener('click',async()=>{
+  startMsg('');
+  try{await signInWithPopup(auth,new GoogleAuthProvider())}
+  catch(e){if(e.code!=='auth/popup-closed-by-user'&&e.code!=='auth/cancelled-popup-request')startMsg('로그인하지 못했어요. ('+(e.code||e.message)+')')}
+});
+onAuthStateChanged(auth,async user=>{
+  unsub.forEach(f=>f());unsub=[];
+  if(!user){ME=null;$('start').hidden=false;$('gsign').disabled=false;return}
+  $('start').hidden=false;$('gsign').disabled=true;startMsg('가계부를 불러오는 중…');
+  const name=user.displayName||(user.email||'나').split('@')[0];
+  try{
+    const hid=await ensureHousehold(user,name);
+    ME={uid:user.uid,name,hid};
+    $('start').hidden=true;startMsg('');
+    listen();render();
+  }catch(e){
+    $('gsign').disabled=false;
+    startMsg('가계부를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해주세요. ('+(e.code||e.message)+')');
+  }
+});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
