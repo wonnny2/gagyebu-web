@@ -53,7 +53,7 @@ const mkCode=()=>Array.from({length:6},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Ma
 
 // ---------- 상태 ----------
 // db.ex: {id, book, amount, cat, date, memo, by, byUid, createdAt}
-let db={cats:[],shared:[],priv:[],get ex(){return this.shared.concat(this.priv)},share:{code:'',members:[]}};
+let db={cats:[],shared:[],priv:[],get ex(){return this.shared.concat(this.priv)},share:{code:'',members:[]},allow:null};
 let ME=null; // {uid,name,hid}
 let unsub=[];
 
@@ -116,6 +116,7 @@ function listen(){
   unsub.push(onSnapshot(collection(fs,'households',hid,'members'),s=>{db.share.members=s.docs.map(d=>({uid:d.id,name:d.data().name||''}));render()}));
   unsub.push(onSnapshot(collection(fs,'households',hid,'categories'),s=>{db.cats=s.docs.map(d=>({id:d.id,name:d.data().name,sort:d.data().sortOrder||0})).filter(c=>c.name);render()}));
   unsub.push(onSnapshot(collection(fs,'households',hid,'expenses'),s=>{db.shared=s.docs.map(toEx).filter(Boolean);render()}));
+  unsub.push(onSnapshot(U(ME.uid),s=>{const x=s.data()||{};db.allow=x.allowanceStart?{start:x.allowanceStart,startBal:x.allowanceStartBalance||0,changes:(x.allowanceChanges||[]).filter(c=>c&&c.from&&c.amount!=null).map(c=>({from:c.from,amount:c.amount}))}:null;render()}));
   unsub.push(onSnapshot(collection(fs,'users',ME.uid,'expenses'),s=>{db.priv=s.docs.map(toEx).filter(Boolean);render()}));
 }
 
@@ -147,6 +148,35 @@ function saveExpense(old,e){
   setDoc(ref,toDoc(e));
 }
 
+// ---------- 내 용돈 (나만 보임): 매달 받는 금액이 쌓이고 용돈 지출을 뺀다 ----------
+const ymOf=(y,m)=>y+'-'+pad(m);
+const thisYm=()=>ymOf(now.getFullYear(),now.getMonth()+1);
+const allowAt=(p,ym)=>{let r=null;for(const c of p.changes)if(c.from<=ym&&(!r||c.from>r.from))r=c;return r?r.amount:0};
+function allowSummary(){
+  const p=db.allow;if(!p)return null;
+  const m=ymOf(st.y,st.m);if(m<p.start)return null;
+  let rec=p.startBal,[y,mm]=p.start.split('-').map(Number);
+  while(ymOf(y,mm)<=m){rec+=allowAt(p,ymOf(y,mm));mm++;if(mm>12){mm=1;y++}}
+  const al=db.priv.filter(e=>e.book==='ALLOWANCE'),end=m+'-99';
+  const spentAll=al.filter(e=>e.date>=p.start+'-01'&&e.date<=end).reduce((a,e)=>a+e.amount,0);
+  const spentM=al.filter(e=>e.date.startsWith(m+'-')).reduce((a,e)=>a+e.amount,0);
+  return {received:allowAt(p,m),spent:spentM,bal:rec-spentAll};
+}
+function allowCard(){
+  const s=allowSummary();
+  if(!s)return `<div class="card allow"><p class="none">설정에서 매달 받는 용돈을 넣으면<br>남은 용돈이 보여요.</p><button class="ghost go" data-goset>용돈 설정하기</button></div>`;
+  return `<div class="card allow"><p>남은 용돈</p><h2${s.bal<0?' class="neg"':''}>${s.bal<0?'-':''}${won(Math.abs(s.bal))}</h2>
+    <div class="ar"><span>${st.m}월에 받은 용돈</span><b>+${won(s.received)}</b></div><div class="ar"><span>${st.m}월에 쓴 돈</span><b>-${won(s.spent)}</b></div></div>`;
+}
+function saveAllowance(monthly,startBal){
+  const old=db.allow,tm=thisYm(),start=old?old.start:tm;
+  let ch=(old?old.changes:[]).filter(c=>c.from!==tm);
+  if(!old||allowAt(old,tm)!==monthly)ch.push({from:tm,amount:monthly});
+  else{const k=old.changes.find(c=>c.from===tm);if(k)ch.push(k)}
+  ch.sort((a,b)=>a.from.localeCompare(b.from));
+  return setDoc(U(ME.uid),{allowanceStart:start,allowanceStartBalance:startBal,allowanceChanges:ch},{merge:true});
+}
+
 // ---------- 화면 (프로토타입과 같음) ----------
 function render(){
   if(!ME)return;
@@ -169,7 +199,13 @@ function setView(){
     <div style="padding:10px 0 4px;font-size:14px;color:var(--mute)">멤버</div>
     ${mem.map((m,i)=>`<div class="mem"><i class="av" style="background:${AV[i%AV.length]}">${esc(m.name.slice(0,1))}</i><span>${m.uid===ME.uid?'나':esc(m.name)}</span></div>`).join('')}
     <button class="wide" id="join">초대 코드로 참여하기</button><div style="height:12px"></div></div>`;
-  return share+`<div class="sec">앱을 열 때 먼저 보여줄 장부</div><div role="radiogroup">`+
+  const p=db.allow,tm=thisYm(),sm=(p?p.start:tm).split('-').map(Number),mv=p?allowAt(p,tm):0;
+  const allow=`<div class="sec">내 용돈</div><div class="card">
+    <div class="field af"><label for="amon">매달 받는 용돈</label><div class="amt"><input id="amon" inputmode="numeric" placeholder="0" value="${mv?mv.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
+    <div class="field af"><label for="abal">처음 남아있던 용돈</label><div class="amt"><input id="abal" inputmode="numeric" placeholder="0" value="${p&&p.startBal?p.startBal.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
+    <p class="note" style="margin-top:10px">${sm[0]}년 ${sm[1]}월부터 계산해요. 금액을 바꾸면 이번 달부터 적용돼요. 같이 쓰는 사람에게는 보이지 않아요.</p>
+    <button class="wide" id="saveallow"${mv?'':' disabled'}>저장</button><div style="height:12px"></div></div>`;
+  return share+allow+`<div class="sec">앱을 열 때 먼저 보여줄 장부</div><div role="radiogroup">`+
     [['','전체','생활비와 용돈을 모두'],...BOOKS.map(([k,l])=>[k,l,l+'만'])].map(([k,l,s])=>o('book',k,l,s,SET.book)).join('')+
     `</div><div class="sec">내역 기본 보기</div><div role="radiogroup">`+
     [['cal','달력'],['list','목록']].map(([k,l])=>o('view',k,l,'',SET.view)).join('')+
@@ -186,6 +222,7 @@ function splitLine(list){
 function listView(){
   const list=monthEx(),total=list.reduce((a,e)=>a+e.amount,0);
   let h=headline('지출',total,list);
+  if(st.book==='ALLOWANCE')h+=allowCard();
   h+=`<div class="vt"><div class="seg">${[['cal','달력'],['list','목록']].map(([k,l])=>`<button data-view="${k}" aria-pressed="${VIEW===k}">${l}</button>`).join('')}</div></div>`;
   if(VIEW==='cal')return h+calView(list);
   if(!list.length)return h+`<div class="empty">아직 기록이 없어요.<br>+ 버튼으로 추가하세요.</div>`;
@@ -226,6 +263,7 @@ function statsView(){
   const map=new Map();list.forEach(e=>{const k=e.book==='ALLOWANCE'?ALLOW:e.cat;map.set(k,(map.get(k)||0)+e.amount)});
   const tot=[...map].sort((a,b)=>b[1]-a[1]);
   let h=headline('지출',sum,list);
+  if(st.book==='ALLOWANCE')return h+allowCard();
   if(!tot.length)return h+`<div class="empty">이 달에는 지출이 없어요.</div>`;
   h+='<div class="card">'+tot.map(([c,v])=>`<div class="row">${ci(c)}<span class="t"><div>${esc(catName(c))}</div><small>${(v/sum*100).toFixed(1)}%</small></span><span class="a">${won(v)}</span></div>`).join('')+'</div>';
   return h;
@@ -345,6 +383,9 @@ $('main').addEventListener('click',e=>{
   if(dl){const c=db.cats.find(x=>x.id===dl.dataset.del);
     if(db.shared.some(x=>x.cat===c.id))return dialog('',`<p>'${esc(c.name)}'에 기록된 지출이 있어서 삭제할 수 없어요. 이름을 바꾸거나 지출의 카테고리를 먼저 바꿔주세요.</p>`,'확인');
     return dialog(`'${esc(c.name)}' 삭제할까요?`,'','삭제',()=>{deleteDoc(doc(fs,'households',ME.hid,'categories',c.id))},true)}
+  if(e.target.closest('[data-goset]')){PREV=st.tab;st.tab='set';render();return scrollTo(0,0)}
+  if(e.target.id==='saveallow'){const b=e.target,n=id=>Number(($(id).value||'').replace(/\D/g,''))||0;
+    saveAllowance(n('amon'),n('abal'));b.textContent='저장했어요';setTimeout(()=>{if(b.isConnected)b.textContent='저장'},1500);return}
   if(e.target.id==='copy'){const b=e.target;const done=()=>{b.textContent='복사했어요';setTimeout(()=>{if(b.isConnected)b.textContent='복사'},1500)};try{navigator.clipboard.writeText(db.share.code).then(done,done)}catch(_){done()}return}
   if(e.target.id==='join'){
     dialog('초대 코드로 참여하기',`<div class="field"><input id="jc" class="code" maxlength="6" autocomplete="off" placeholder="K7Q2MX"></div><p style="margin-top:12px">참여하면 내 생활비 기록이 그 가계부로 옮겨져요.</p><div class="hint" id="jh"></div>`,'참여',async()=>{
@@ -361,7 +402,8 @@ $('main').addEventListener('click',e=>{
     for(let i=0;i<docs.length;i+=400){const b=writeBatch(fs);docs.slice(i,i+400).forEach(r=>b.delete(r));await b.commit()}
   },true);
 });
-$('main').addEventListener('input',e=>{if(e.target.id==='newcat')$('addbtn').disabled=!e.target.value.trim()});
+$('main').addEventListener('input',e=>{if(e.target.id==='amon'||e.target.id==='abal'){const d=e.target.value.replace(/\D/g,'').replace(/^0+/,'').slice(0,10);e.target.value=d?Number(d).toLocaleString('ko-KR'):'';if(e.target.id==='amon')$('saveallow').disabled=!d}
+if(e.target.id==='newcat')$('addbtn').disabled=!e.target.value.trim()});
 $('main').addEventListener('submit',e=>{
   if(e.target.id!=='addcat')return;e.preventDefault();
   const v=$('newcat').value.trim();if(!v)return;
