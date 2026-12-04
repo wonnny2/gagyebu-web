@@ -173,11 +173,19 @@ function fillDue(){
 function saveRec(r){
   return setDoc(recOwner(r.book),{recurring:{[r.id]:{amount:r.amount,categoryId:r.cat,day:r.day,memo:r.memo,lastMonth:r.lastMonth,createdBy:r.byUid,createdByName:r.by}}},{merge:true});
 }
+// 이번 달 그날이 아직 안 지났으면(오늘 포함) 이번 달부터, 지났으면 다음 달부터
+function addRec(book,amount,cat,memo,day){
+  const t=new Date(),tm=ymOf(t.getFullYear(),t.getMonth()+1),prev=ymOf(t.getMonth()?t.getFullYear():t.getFullYear()-1,t.getMonth()||12);
+  const r={id:crypto.randomUUID().replace(/-/g,'').slice(0,12),book,amount,cat,day,memo,byUid:ME.uid,by:ME.name};
+  r.lastMonth=recDate(r,tm)>=iso(t)?prev:tm;
+  return saveRec(r);
+}
 const recTitle=r=>r.book==='ALLOWANCE'?(r.memo||'용돈'):catName(r.cat)+(r.memo?' · '+r.memo:'');
 function recCard(){
   const l=allRec().sort((a,b)=>a.day-b.day||a.book.localeCompare(b.book));
-  if(!l.length)return `<div class="card"><p class="recnone">지출을 추가할 때 "매달 반복"을 켜면<br>여기에 모이고, 매달 그날 자동으로 들어가요.</p></div>`;
-  return '<div class="card">'+l.map(r=>`<button class="row" data-rcr="${r.book}:${r.id}">${ci(r.book==='ALLOWANCE'?ALLOW:r.cat)}<span class="t"><div>${esc(recTitle(r))}</div><small>매달 ${r.day}일 · ${BL[r.book]}</small></span><span class="a">${won(r.amount)}</span></button>`).join('')+'</div>';
+  const add='<button class="wide" id="addrec">고정 지출 추가</button><div style="height:12px"></div>';
+  if(!l.length)return `<div class="card"><p class="recnone">월세, 통신비처럼 매달 나가는 돈을 넣어 두면<br>그날 자동으로 기록돼요.</p>${add}</div>`;
+  return '<div class="card">'+l.map(r=>`<button class="row" data-rcr="${r.book}:${r.id}">${ci(r.book==='ALLOWANCE'?ALLOW:r.cat)}<span class="t"><div>${esc(recTitle(r))}</div><small>매달 ${r.day}일 · ${BL[r.book]}</small></span><span class="a">${won(r.amount)}</span></button>`).join('')+add+'</div>';
 }
 function recEdit(key){
   const [book,id]=key.split(':'),r=db.rec[book].find(x=>x.id===id);if(!r)return;
@@ -359,17 +367,17 @@ function suggest(memo){
   for(const [name,re] of RULES)if(re.test(m)){const c=db.cats.find(x=>x.name===name);if(c)return {cat:c.id,why:'추천'}}
   return null;
 }
-function editor(id){
+// recur: 설정 > 고정 지출 추가 (날짜 대신 매달 며칠)
+function editor(id,recur){
   const ex=id?db.ex.find(e=>e.id===id):null;
   const f=ex?{...ex}:{book:st.book||'LIVING',amount:0,cat:'',date:iso(new Date()),memo:''};
   if(!ex){const t=new Date();if(st.tab==='list'&&VIEW==='cal'&&st.sel)f.date=st.sel;else if(t.getFullYear()!==st.y||t.getMonth()+1!==st.m)f.date=st.y+'-'+pad(st.m)+'-01'}
-  scrim.innerHTML=`<form class="sheet" id="ed" role="dialog" aria-modal="true"><div class="grab"></div><h2>${ex?'지출 수정':'지출 추가'}</h2>${ex&&ex.book==='LIVING'&&ex.by&&db.share.members.length>1?`<p class="by">${esc(ex.by)}님이 기록했어요</p>`:''}
+  scrim.innerHTML=`<form class="sheet" id="ed" role="dialog" aria-modal="true"><div class="grab"></div><h2>${recur?'고정 지출 추가':ex?'지출 수정':'지출 추가'}</h2>${ex&&ex.book==='LIVING'&&ex.by&&db.share.members.length>1?`<p class="by">${esc(ex.by)}님이 기록했어요</p>`:''}
   <div class="seg" style="margin:0" id="edbook"></div>
   <div class="field"><label for="amt">금액</label><div class="amt"><input id="amt" inputmode="numeric" autocomplete="off" placeholder="0" value="${f.amount?f.amount.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
-  <div class="field"><label for="memo">어디에 썼나요? (메모, 선택)</label><input id="memo" maxlength="40" autocomplete="off" placeholder="예: 스타벅스, 버스, 다이소" value="${esc(f.memo)}"></div>
+  <div class="field"><label for="memo">어디에 썼나요? (메모, 선택)</label><input id="memo" maxlength="40" autocomplete="off" value="${esc(f.memo)}"></div>
   <div class="field" id="catf"><label>카테고리 <span class="sug" id="sug"></span></label><div class="chips" id="chips"></div></div>
-  <div class="field"><label for="dt">날짜</label><input type="date" id="dt" value="${f.date}" required></div>
-  ${ex?'':`<label class="rep"><span>매달 반복<small id="repsub">고정 지출이면 켜 주세요</small></span><input type="checkbox" id="rep" role="switch"></label>`}
+  ${recur?`<div class="field"><label for="rday">매달 며칠</label><div class="amt"><input id="rday" inputmode="numeric" maxlength="2" autocomplete="off"><span>일</span></div><small class="fnote">매달 이 날짜가 되면 자동으로 들어가요. 31일처럼 없는 날은 그 달 마지막 날에 넣어요.</small></div>`:`<div class="field"><label for="dt">날짜</label><input type="date" id="dt" value="${f.date}" required></div>`}
   <div class="hint" id="hint"></div>
   <div class="acts">${ex?'<button type="button" class="ghost danger" id="del">삭제</button>':''}<span class="sp"></span><button type="button" class="ghost" id="cancel">취소</button><button class="btn" id="saveb">저장</button></div></form>`;
   scrim.classList.add('on');
@@ -382,9 +390,8 @@ function editor(id){
     $('sug').textContent=rec?(f.cat===rec.cat&&!picked?'· '+rec.why+'으로 골랐어요':f.cat!==rec.cat?'· 추천: '+catName(rec.cat):''):'';
     // 용돈은 카테고리 없이 기록
     const al=f.book==='ALLOWANCE';$('catf').hidden=al;
-    $('saveb').disabled=!(f.amount>0&&(al||f.cat)&&f.date);
+    $('saveb').disabled=!(f.amount>0&&(al||f.cat)&&(recur?f.day>=1&&f.day<=31:f.date));
     $('hint').textContent=!f.amount||al?'':!f.cat?'카테고리를 골라주세요.':'';
-    if($('rep'))$('repsub').textContent=$('rep').checked&&f.date?'매달 '+Number(f.date.slice(8))+'일에 자동으로 넣어요':'고정 지출이면 켜 주세요';
   };
   draw();
   sheet.addEventListener('click',e=>{
@@ -396,20 +403,17 @@ function editor(id){
     const d=e.target.value.replace(/\D/g,'').slice(0,12).replace(/^0+/,'');
     f.amount=d?Number(d):0;e.target.value=d?f.amount.toLocaleString('ko-KR'):'';draw();
   });
-  $('dt').addEventListener('change',e=>{f.date=e.target.value;draw()});
-  $('rep')?.addEventListener('change',draw);
+  $('dt')?.addEventListener('change',e=>{f.date=e.target.value;draw()});
+  $('rday')?.addEventListener('input',e=>{const d=e.target.value.replace(/\D/g,'').replace(/^0+/,'').slice(0,2);e.target.value=d;f.day=Number(d)||0;draw()});
   $('memo').addEventListener('input',e=>{f.memo=e.target.value;rec=suggest(f.memo);if(rec&&!picked)f.cat=rec.cat;else if(!rec&&!picked)f.cat='';draw()});
   $('cancel').addEventListener('click',close);
   $('del')?.addEventListener('click',()=>dialog('이 지출을 삭제할까요?','','삭제',()=>{deleteDoc(doc(expCol(ex.book),ex.id))},true));
   sheet.addEventListener('submit',e=>{
-    e.preventDefault();const al=f.book==='ALLOWANCE';if(!(f.amount>0&&(al||f.cat)&&f.date))return;
+    e.preventDefault();const al=f.book==='ALLOWANCE';
+    if(recur){if(!(f.amount>0&&(al||f.cat)&&f.day>=1&&f.day<=31))return;addRec(f.book,f.amount,al?'':f.cat,f.memo.trim(),f.day);close();return render()}
+    if(!(f.amount>0&&(al||f.cat)&&f.date))return;
     const r={id:ex?ex.id:'',book:f.book,amount:f.amount,cat:al?'':f.cat,date:f.date,memo:f.memo.trim(),
       by:ex?ex.by:ME.name,byUid:ex?ex.byUid:ME.uid,createdAt:ex?ex.createdAt:Date.now()};
-    if(!ex&&$('rep')?.checked){
-      // 이번 기록이 첫 달. 다음 달부터 같은 날에 자동으로 들어간다
-      const rr={id:crypto.randomUUID().replace(/-/g,'').slice(0,12),book:r.book,amount:r.amount,cat:r.cat,day:Number(r.date.slice(8)),memo:r.memo,lastMonth:r.date.slice(0,7),byUid:ME.uid,by:ME.name};
-      saveRec(rr);r.id=recExpId(rr,rr.lastMonth);
-    }
     saveExpense(ex,r);
     const [y,m]=f.date.split('-').map(Number);st.y=y;st.m=m;if(VIEW==='cal')st.sel=f.date;
     close();render();
@@ -441,6 +445,7 @@ $('main').addEventListener('click',e=>{
   if(e.target.closest('[data-goset]')){PREV=st.tab;st.tab='set';render();return scrollTo(0,0)}
   if(e.target.id==='saveallow'){const b=e.target,n=id=>Number(($(id).value||'').replace(/\D/g,''))||0;
     saveAllowance(n('amon'),n('abal'));b.textContent='저장했어요';setTimeout(()=>{if(b.isConnected)b.textContent='저장'},1500);return}
+  if(e.target.id==='addrec')return editor('',true);
   if(e.target.id==='copy'){const b=e.target;const done=()=>{b.textContent='복사했어요';setTimeout(()=>{if(b.isConnected)b.textContent='복사'},1500)};try{navigator.clipboard.writeText(db.share.code).then(done,done)}catch(_){done()}return}
   if(e.target.id==='join'){
     dialog('초대 코드로 참여하기',`<div class="field"><input id="jc" class="code" maxlength="6" autocomplete="off" placeholder="K7Q2MX"></div><p style="margin-top:12px">참여하면 내 생활비 기록이 그 가계부로 옮겨져요.</p><div class="hint" id="jh"></div>`,'참여',async()=>{
