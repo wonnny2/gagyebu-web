@@ -4,7 +4,7 @@ import { getAuth, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signO
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where,
-  writeBatch, serverTimestamp,
+  writeBatch, serverTimestamp, deleteField,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 import { firebaseConfig } from './config.js';
 
@@ -53,7 +53,7 @@ const mkCode=()=>Array.from({length:6},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Ma
 
 // ---------- 상태 ----------
 // db.ex: {id, book, amount, cat, date, memo, by, byUid, createdAt}
-let db={cats:[],shared:[],priv:[],get ex(){return this.shared.concat(this.priv)},share:{code:'',members:[]},allow:null};
+let db={cats:[],shared:[],priv:[],get ex(){return this.shared.concat(this.priv)},share:{code:'',members:[]},allow:null,rec:{LIVING:[],ALLOWANCE:[]}};
 let ME=null; // {uid,name,hid}
 let unsub=[];
 
@@ -112,11 +112,11 @@ async function ensureHousehold(user,name){
 function listen(){
   unsub.forEach(f=>f());unsub=[];
   const hid=ME.hid;
-  unsub.push(onSnapshot(H(hid),s=>{db.share.code=s.data()?.inviteCode||'';render()}));
+  unsub.push(onSnapshot(H(hid),s=>{db.share.code=s.data()?.inviteCode||'';db.rec.LIVING=parseRec(s.data(),'LIVING');fillDue();render()}));
   unsub.push(onSnapshot(collection(fs,'households',hid,'members'),s=>{db.share.members=s.docs.map(d=>({uid:d.id,name:d.data().name||''}));render()}));
   unsub.push(onSnapshot(collection(fs,'households',hid,'categories'),s=>{db.cats=s.docs.map(d=>({id:d.id,name:d.data().name,sort:d.data().sortOrder||0})).filter(c=>c.name);render()}));
   unsub.push(onSnapshot(collection(fs,'households',hid,'expenses'),s=>{db.shared=s.docs.map(toEx).filter(Boolean);render()}));
-  unsub.push(onSnapshot(U(ME.uid),s=>{const x=s.data()||{};db.allow=x.allowanceStart?{start:x.allowanceStart,startBal:x.allowanceStartBalance||0,changes:(x.allowanceChanges||[]).filter(c=>c&&c.from&&c.amount!=null).map(c=>({from:c.from,amount:c.amount}))}:null;render()}));
+  unsub.push(onSnapshot(U(ME.uid),s=>{const x=s.data()||{};db.rec.ALLOWANCE=parseRec(x,'ALLOWANCE');fillDue();db.allow=x.allowanceStart?{start:x.allowanceStart,startBal:x.allowanceStartBalance||0,changes:(x.allowanceChanges||[]).filter(c=>c&&c.from&&c.amount!=null).map(c=>({from:c.from,amount:c.amount}))}:null;render()}));
   unsub.push(onSnapshot(collection(fs,'users',ME.uid,'expenses'),s=>{db.priv=s.docs.map(toEx).filter(Boolean);render()}));
 }
 
@@ -146,6 +146,52 @@ function saveExpense(old,e){
   if(old&&old.book!==e.book)deleteDoc(doc(expCol(old.book),old.id));
   const ref=e.id?doc(expCol(e.book),e.id):doc(expCol(e.book));
   setDoc(ref,toDoc(e));
+}
+
+// ---------- 고정 지출: 매달 day 일에 자동으로 넣는다 (없는 날이면 그 달 마지막 날) ----------
+// 생활비는 households/{hid}, 용돈은 users/{uid} 문서의 recurring 맵. 넣는 지출 id 는 rec_{id}_{YYYY-MM} (두 기기에서 넣어도 한 건)
+const recOwner=book=>book==='LIVING'?H(ME.hid):U(ME.uid);
+const parseRec=(data,book)=>Object.entries((data&&data.recurring)||{}).filter(([,m])=>m&&m.amount!=null&&m.day&&m.lastMonth)
+  .map(([id,m])=>({id,book,amount:m.amount,cat:m.categoryId||'',day:m.day,memo:m.memo||'',lastMonth:m.lastMonth,byUid:m.createdBy||'',by:m.createdByName||''}));
+const allRec=()=>db.rec.LIVING.concat(db.rec.ALLOWANCE);
+const nextYm=ym=>{let [y,m]=ym.split('-').map(Number);m++;if(m>12){m=1;y++}return ymOf(y,m)};
+const recDate=(r,ym)=>{const [y,m]=ym.split('-').map(Number);return ym+'-'+pad(Math.min(r.day,new Date(y,m,0).getDate()))};
+const recExpId=(r,ym)=>'rec_'+r.id+'_'+ym;
+function dueMonths(r){const t=iso(new Date()),out=[];let ym=nextYm(r.lastMonth);while(recDate(r,ym)<=t&&out.length<24){out.push(ym);ym=nextYm(ym)}return out}
+const filling=new Set();
+function fillDue(){
+  if(!ME)return;
+  for(const r of allRec()){
+    const ms=dueMonths(r);if(!ms.length||filling.has(r.id+ms[ms.length-1]))continue;
+    filling.add(r.id+ms[ms.length-1]);
+    const b=writeBatch(fs);
+    ms.forEach(ym=>b.set(doc(expCol(r.book),recExpId(r,ym)),toDoc({book:r.book,amount:r.amount,cat:r.cat,date:recDate(r,ym),memo:r.memo,byUid:r.byUid,by:r.by,createdAt:Date.now()})));
+    b.set(recOwner(r.book),{recurring:{[r.id]:{lastMonth:ms[ms.length-1]}}},{merge:true});
+    b.commit().catch(()=>{});
+  }
+}
+function saveRec(r){
+  return setDoc(recOwner(r.book),{recurring:{[r.id]:{amount:r.amount,categoryId:r.cat,day:r.day,memo:r.memo,lastMonth:r.lastMonth,createdBy:r.byUid,createdByName:r.by}}},{merge:true});
+}
+const recTitle=r=>r.book==='ALLOWANCE'?(r.memo||'용돈'):catName(r.cat)+(r.memo?' · '+r.memo:'');
+function recCard(){
+  const l=allRec().sort((a,b)=>a.day-b.day||a.book.localeCompare(b.book));
+  if(!l.length)return `<div class="card"><p class="recnone">지출을 추가할 때 "매달 반복"을 켜면<br>여기에 모이고, 매달 그날 자동으로 들어가요.</p></div>`;
+  return '<div class="card">'+l.map(r=>`<button class="row" data-rcr="${r.book}:${r.id}">${ci(r.book==='ALLOWANCE'?ALLOW:r.cat)}<span class="t"><div>${esc(recTitle(r))}</div><small>매달 ${r.day}일 · ${BL[r.book]}</small></span><span class="a">${won(r.amount)}</span></button>`).join('')+'</div>';
+}
+function recEdit(key){
+  const [book,id]=key.split(':'),r=db.rec[book].find(x=>x.id===id);if(!r)return;
+  dialog(esc(recTitle(r)),`<div class="field"><label for="ra">금액</label><div class="amt"><input id="ra" inputmode="numeric" value="${r.amount.toLocaleString('ko-KR')}"><span>원</span></div></div>
+    <div class="field" style="margin-top:8px"><label for="rd">매달 며칠</label><div class="amt"><input id="rd" inputmode="numeric" maxlength="2" value="${r.day}"><span>일</span></div></div>
+    <p class="note" style="margin-top:10px">바꾼 내용은 다음에 들어갈 때부터 적용돼요. 31일처럼 없는 날은 그 달 마지막 날에 넣어요.</p>
+    <button type="button" class="ghost danger" id="recstop" style="padding-left:0">이 고정 지출 그만하기</button>`,'저장',()=>{
+      const a=Number($('ra').value.replace(/\D/g,''))||0,d=Number($('rd').value.replace(/\D/g,''))||0;
+      if(!(a>0&&d>=1&&d<=31))return false;
+      saveRec({...r,amount:a,day:d});
+    });
+  $('ra').addEventListener('input',e=>{const d=e.target.value.replace(/\D/g,'').replace(/^0+/,'').slice(0,10);e.target.value=d?Number(d).toLocaleString('ko-KR'):''});
+  $('rd').addEventListener('input',e=>{e.target.value=e.target.value.replace(/\D/g,'').slice(0,2)});
+  $('recstop').addEventListener('click',()=>dialog('이 고정 지출을 그만할까요?','<p>앞으로 자동으로 넣지 않아요. 이미 들어간 기록은 그대로 남아요.</p>','그만하기',()=>{updateDoc(recOwner(r.book),{['recurring.'+r.id]:deleteField()})},true));
 }
 
 // ---------- 내 용돈 (나만 보임): 매달 받는 금액이 쌓이고 용돈 지출을 뺀다 ----------
@@ -205,7 +251,7 @@ function setView(){
     <div class="field af"><label for="abal">처음 남아있던 용돈</label><div class="amt"><input id="abal" inputmode="numeric" placeholder="0" value="${p&&p.startBal?p.startBal.toLocaleString('ko-KR'):''}"><span>원</span></div></div>
     <p class="note" style="margin-top:10px">${sm[0]}년 ${sm[1]}월부터 계산해요. 금액을 바꾸면 이번 달부터 적용돼요. 같이 쓰는 사람에게는 보이지 않아요.</p>
     <button class="wide" id="saveallow"${mv?'':' disabled'}>저장</button><div style="height:12px"></div></div>`;
-  return share+allow+`<div class="sec">앱을 열 때 먼저 보여줄 장부</div><div role="radiogroup">`+
+  return share+`<div class="sec">고정 지출</div>`+recCard()+allow+`<div class="sec">앱을 열 때 먼저 보여줄 장부</div><div role="radiogroup">`+
     [['','전체','생활비와 용돈을 모두'],...BOOKS.map(([k,l])=>[k,l,l+'만'])].map(([k,l,s])=>o('book',k,l,s,SET.book)).join('')+
     `</div><div class="sec">내역 기본 보기</div><div role="radiogroup">`+
     [['cal','달력'],['list','목록']].map(([k,l])=>o('view',k,l,'',SET.view)).join('')+
@@ -323,6 +369,7 @@ function editor(id){
   <div class="field"><label for="memo">어디에 썼나요? (메모, 선택)</label><input id="memo" maxlength="40" autocomplete="off" placeholder="예: 스타벅스, 버스, 다이소" value="${esc(f.memo)}"></div>
   <div class="field" id="catf"><label>카테고리 <span class="sug" id="sug"></span></label><div class="chips" id="chips"></div></div>
   <div class="field"><label for="dt">날짜</label><input type="date" id="dt" value="${f.date}" required></div>
+  ${ex?'':`<label class="rep"><span>매달 반복<small id="repsub">고정 지출이면 켜 주세요</small></span><input type="checkbox" id="rep" role="switch"></label>`}
   <div class="hint" id="hint"></div>
   <div class="acts">${ex?'<button type="button" class="ghost danger" id="del">삭제</button>':''}<span class="sp"></span><button type="button" class="ghost" id="cancel">취소</button><button class="btn" id="saveb">저장</button></div></form>`;
   scrim.classList.add('on');
@@ -337,6 +384,7 @@ function editor(id){
     const al=f.book==='ALLOWANCE';$('catf').hidden=al;
     $('saveb').disabled=!(f.amount>0&&(al||f.cat)&&f.date);
     $('hint').textContent=!f.amount||al?'':!f.cat?'카테고리를 골라주세요.':'';
+    if($('rep'))$('repsub').textContent=$('rep').checked&&f.date?'매달 '+Number(f.date.slice(8))+'일에 자동으로 넣어요':'고정 지출이면 켜 주세요';
   };
   draw();
   sheet.addEventListener('click',e=>{
@@ -349,6 +397,7 @@ function editor(id){
     f.amount=d?Number(d):0;e.target.value=d?f.amount.toLocaleString('ko-KR'):'';draw();
   });
   $('dt').addEventListener('change',e=>{f.date=e.target.value;draw()});
+  $('rep')?.addEventListener('change',draw);
   $('memo').addEventListener('input',e=>{f.memo=e.target.value;rec=suggest(f.memo);if(rec&&!picked)f.cat=rec.cat;else if(!rec&&!picked)f.cat='';draw()});
   $('cancel').addEventListener('click',close);
   $('del')?.addEventListener('click',()=>dialog('이 지출을 삭제할까요?','','삭제',()=>{deleteDoc(doc(expCol(ex.book),ex.id))},true));
@@ -356,6 +405,11 @@ function editor(id){
     e.preventDefault();const al=f.book==='ALLOWANCE';if(!(f.amount>0&&(al||f.cat)&&f.date))return;
     const r={id:ex?ex.id:'',book:f.book,amount:f.amount,cat:al?'':f.cat,date:f.date,memo:f.memo.trim(),
       by:ex?ex.by:ME.name,byUid:ex?ex.byUid:ME.uid,createdAt:ex?ex.createdAt:Date.now()};
+    if(!ex&&$('rep')?.checked){
+      // 이번 기록이 첫 달. 다음 달부터 같은 날에 자동으로 들어간다
+      const rr={id:crypto.randomUUID().replace(/-/g,'').slice(0,12),book:r.book,amount:r.amount,cat:r.cat,day:Number(r.date.slice(8)),memo:r.memo,lastMonth:r.date.slice(0,7),byUid:ME.uid,by:ME.name};
+      saveRec(rr);r.id=recExpId(rr,rr.lastMonth);
+    }
     saveExpense(ex,r);
     const [y,m]=f.date.split('-').map(Number);st.y=y;st.m=m;if(VIEW==='cal')st.sel=f.date;
     close();render();
@@ -375,6 +429,7 @@ $('main').addEventListener('click',e=>{
   const dd=e.target.closest('[data-day]');if(dd){st.sel=st.sel===dd.dataset.day?null:dd.dataset.day;return render()}
   const so=e.target.closest('[data-set]');if(so){SET[so.dataset.set]=so.dataset.val;saveSet();if(so.dataset.set==='book')st.book=SET.book||null;else VIEW=SET.view;return render()}
   const ed=e.target.closest('[data-edit]');if(ed)return editor(ed.dataset.edit);
+  const rc=e.target.closest('[data-rcr]');if(rc)return recEdit(rc.dataset.rcr);
   const rn=e.target.closest('[data-ren]');
   if(rn){const c=db.cats.find(x=>x.id===rn.dataset.ren);
     dialog('이름 바꾸기',`<div class="field"><input id="rn" maxlength="20" value="${esc(c.name)}"></div>`,'저장',()=>{const v=$('rn').value.trim();if(!v)return false;updateDoc(doc(fs,'households',ME.hid,'categories',c.id),{name:v})});

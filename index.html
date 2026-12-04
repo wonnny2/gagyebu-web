@@ -168,6 +168,11 @@ nav{border-top:0;box-shadow:0 -1px 0 var(--line)}
 .allow .none{text-align:center;padding:8px 0 0}.allow .go{display:block;width:100%;min-height:44px;font-weight:700;color:var(--pri)}
 .af{margin-top:10px}.af .amt input{font-size:18px}.wide:disabled{opacity:.4}
 .sheet .by{margin:-8px 0 0;font-size:14px;color:var(--mute)}
+.rep{display:flex;align-items:center;gap:12px;min-height:52px;margin-top:4px}.rep span{flex:1;font-size:16px}.rep small{display:block;font-size:13px;color:var(--mute)}
+.rep input{appearance:none;width:48px;height:28px;border-radius:999px;background:var(--line);position:relative;transition:background .15s;cursor:pointer;margin:0}
+.rep input::after{content:'';position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.2);transition:left .15s}
+.rep input:checked{background:var(--pri)}.rep input:checked::after{left:23px}
+.recnone{text-align:center;color:var(--mute);font-size:14px;padding:12px 0;margin:0}
 </style>
 </head>
 <body>
