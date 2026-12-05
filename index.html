@@ -12,12 +12,11 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,1,0&display=block" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet">
 <style>
 /* VOICE: 금융 앱처럼 깔끔하고 또렷하게
    IDEA: 이번 달 지출 리포트 카드. 큰 제목에 합계, 흰 카드에 항목 순위
    PICTURE: 색 동그라미 카테고리 아이콘과 금액 순위 목록
-   COLOUR and TYPE: 밝은 회색 바탕, 흰 카드, 파란 주색 #3182f6, 1등 금액에 노란 형광펜 / Noto Sans KR
+   COLOUR and TYPE: 밝은 회색 바탕, 흰 카드, 파란 주색 #3182f6, 1등 금액에 노란 형광펜 / 폰 기본 글꼴(앱과 같음)
    LAYOUT: 폰 한 화면. 상단바, 월 선택, 장부 탭, 큰 제목, 카드들, 하단 내비, + 버튼 */
 :root{color-scheme:light dark;
 --bg:light-dark(#f2f4f6,#101114);--card:light-dark(#ffffff,#1d1f24);--ink:light-dark(#191f28,#eef0f3);
@@ -27,7 +26,7 @@
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Roboto","Apple SD Gothic Neo",sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%;overflow-x:clip;-webkit-tap-highlight-color:transparent}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:2px solid var(--pri);outline-offset:2px}
