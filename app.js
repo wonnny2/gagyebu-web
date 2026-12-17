@@ -139,7 +139,7 @@ async function joinHousehold(code){
   try{await deleteDoc(doc(fs,'households',oldHid,'members',ME.uid))}catch(e){}
   await setDoc(U(ME.uid),{householdId:newHid,name:ME.name},{merge:true});
   try{await upgradeCategories(newHid)}catch(e){}
-  ME.hid=newHid;listen();
+  ME.hid=newHid;try{localStorage.setItem('gagyebu-session',JSON.stringify(ME))}catch(e){}listen();
 }
 
 function saveExpense(old,e){
@@ -480,18 +480,24 @@ $('gsign').addEventListener('click',async()=>{
   try{await signInWithPopup(auth,new GoogleAuthProvider())}
   catch(e){if(e.code!=='auth/popup-closed-by-user'&&e.code!=='auth/cancelled-popup-request')startMsg('로그인하지 못했어요. ('+(e.code||e.message)+')')}
 });
+// 전에 로그인했던 기기면 로그인 화면 없이 바로 연다 (Firestore 캐시로 그려지고, 로그인 확인은 뒤에서)
+const SESS='gagyebu-session';
+try{const c=JSON.parse(localStorage.getItem(SESS)||'null');if(c&&c.uid&&c.hid){ME=c;$('start').hidden=true;listen();render()}}catch(e){}
 onAuthStateChanged(auth,async user=>{
-  unsub.forEach(f=>f());unsub=[];
-  if(!user){ME=null;$('start').hidden=false;$('gsign').disabled=false;return}
-  $('start').hidden=false;$('gsign').disabled=true;startMsg('가계부를 불러오는 중…');
+  $('start').classList.remove('boot');
+  if(!user){unsub.forEach(f=>f());unsub=[];ME=null;try{localStorage.removeItem(SESS)}catch(e){}$('start').hidden=false;$('gsign').disabled=false;return}
+  const fast=ME&&ME.uid===user.uid;
+  if(!fast){unsub.forEach(f=>f());unsub=[];$('start').hidden=false;$('gsign').disabled=true;startMsg('가계부를 불러오는 중…')}
   const name=user.displayName||(user.email||'나').split('@')[0];
   try{
     const hid=await ensureHousehold(user,name);
     try{await upgradeCategories(hid)}catch(e){}
-    ME={uid:user.uid,name,hid};
+    const same=fast&&ME.hid===hid;
+    ME={uid:user.uid,name,hid};try{localStorage.setItem(SESS,JSON.stringify(ME))}catch(e){}
     $('start').hidden=true;startMsg('');
-    listen();render();
+    if(!same)listen();render();
   }catch(e){
+    if(fast)return;
     $('gsign').disabled=false;
     startMsg('가계부를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해주세요. ('+(e.code||e.message)+')');
   }
