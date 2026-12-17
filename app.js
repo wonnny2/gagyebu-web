@@ -321,7 +321,11 @@ function statsView(){
   let h=headline('지출',sum,list);
   if(st.book==='ALLOWANCE')return h+allowCard();
   if(!tot.length)return h+`<div class="empty">이 달에는 지출이 없어요.</div>`;
-  h+='<div class="card">'+tot.map(([c,v])=>`<div class="row">${ci(c)}<span class="t"><div>${esc(catName(c))}</div><small>${(v/sum*100).toFixed(1)}%</small></span><span class="a">${won(v)}</span></div>`).join('')+'</div>';
+  // 카테고리를 누르면 그 카테고리 내역이 바로 아래에 펼쳐진다 (다시 누르면 닫힘)
+  h+='<div class="card">'+tot.map(([c,v])=>{const open=st.scat===c;
+    let r=`<button class="row scat" data-scat="${c}" aria-expanded="${open}">${ci(c)}<span class="t"><div>${esc(catName(c))}</div><small>${(v/sum*100).toFixed(1)}%</small></span><span class="a">${won(v)}</span></button>`;
+    if(open)r+='<div class="srows">'+list.filter(e=>(e.book==='ALLOWANCE'?ALLOW:e.cat)===c).map(e=>`<button class="row" data-edit="${e.id}"><span class="t"><div>${esc(e.memo||(e.book==='ALLOWANCE'?'용돈':catName(e.cat)))}</div><small>${dayLabel(e.date)}</small></span><span class="a">${won(e.amount)}</span></button>`).join('')+'</div>';
+    return r}).join('')+'</div>';
   return h;
 }
 function catsView(){
@@ -437,6 +441,7 @@ $('main').addEventListener('click',e=>{
   const dd=e.target.closest('[data-day]');if(dd){st.sel=st.sel===dd.dataset.day?null:dd.dataset.day;return render()}
   const so=e.target.closest('[data-set]');if(so){SET[so.dataset.set]=so.dataset.val;saveSet();if(so.dataset.set==='book')st.book=SET.book||null;else VIEW=SET.view;return render()}
   const ed=e.target.closest('[data-edit]');if(ed)return editor(ed.dataset.edit);
+  const sc=e.target.closest('[data-scat]');if(sc){st.scat=st.scat===sc.dataset.scat?null:sc.dataset.scat;return render()}
   const rc=e.target.closest('[data-rcr]');if(rc)return recEdit(rc.dataset.rcr);
   const rn=e.target.closest('[data-ren]');
   if(rn){const c=db.cats.find(x=>x.id===rn.dataset.ren);
