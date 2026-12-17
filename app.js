@@ -308,8 +308,8 @@ function dayRows(list){
     h+=`<div class="card"><div class="day"><span>${dayLabel(d)}</span><span>${won(it.reduce((a,e)=>a+e.amount,0))}</span></div>`;
     h+=it.map(e=>{const al=e.book==='ALLOWANCE';
       // 용돈은 카테고리 없이 메모가 제목
-      const sub=[st.book?null:BL[e.book],!al&&e.memo||null].filter(Boolean).join(' · ');
-      return `<button class="row" data-edit="${e.id}">${ci(al?ALLOW:e.cat)}<span class="t"><div>${esc(al?(e.memo||'용돈'):catName(e.cat))}</div>${sub?`<small>${esc(sub)}</small>`:''}</span><span class="a">${won(e.amount)}</span></button>`}).join('')+'</div>';
+      const sub=[st.book?null:BL[e.book],!al&&e.memo?catName(e.cat):null].filter(Boolean).join(' · ');
+      return `<button class="row" data-edit="${e.id}">${ci(al?ALLOW:e.cat)}<span class="t"><div>${esc(e.memo||(al?'용돈':catName(e.cat)))}</div>${sub?`<small>${esc(sub)}</small>`:''}</span><span class="a">${won(e.amount)}</span></button>`}).join('')+'</div>';
   }
   return h;
 }
